@@ -12,6 +12,7 @@ constexpr int MAX_STEPS_PER_TICK = 4;    // cap to avoid spiral of death
 }
 
 void SimulationScheduler::_bind_methods() {
+   
     ClassDB::bind_method(D_METHOD("set_max_frequency", "freq"), &SimulationScheduler::set_max_frequency);
     ClassDB::bind_method(D_METHOD("get_max_frequency"),        &SimulationScheduler::get_max_frequency);
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_frequency"),

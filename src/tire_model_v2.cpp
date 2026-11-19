@@ -11,16 +11,16 @@ using TireConstants::SLIP_EPSILON;
 // 
 void TireModelV2::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("step_gd", "omega", "torque", "brake_torque",
-			"vertical_load", "friction", "radius", "vel_long", "vel_lat", "steer_angle",
-			"camber_angle"),
+	"vertical_load", "friction", "radius", "vel_long", "vel_lat", "steer_angle",
+	"camber_angle"),
 			&TireModelV2::step_gd);	
 
 	ClassDB::bind_method(D_METHOD("compute_force_x", "slip_ratio", "vertical_load", "friction"),
-			&TireModelV2::compute_force_x);
+	&TireModelV2::compute_force_x);
 	ClassDB::bind_method(D_METHOD("compute_force_y", "slip_angle", "vertical_load", "friction"),
-			&TireModelV2::compute_force_y);
+	&TireModelV2::compute_force_y);
     ClassDB::bind_method(D_METHOD("effective_mu", "load", "friction"),
-			&TireModelV2::effective_mu);
+	&TireModelV2::effective_mu);
 
 	ClassDB::bind_method(D_METHOD("set_nominal_load", "load"), &TireModelV2::set_nominal_load);
 	ClassDB::bind_method(D_METHOD("get_nominal_load"), &TireModelV2::get_nominal_load);
@@ -198,23 +198,25 @@ WheelOutput TireModelV2::step(const WheelInput &p_input) {
 	//      (Fx^2 + Fy^2) <= (mu*Fz)^2
 	//
 	const float mu_eff = effective_mu(p_input.vertical_load, p_input.friction_coefficient);
-	const float f_peak = mu_eff * p_input.vertical_load;
+    const float f_peak_x = mu_eff * p_input.vertical_load;                       // longitudinal ceiling
+    const float f_peak_y = mu_eff * p_input.vertical_load * camber_grip;         // camber raises lateral peak
 
-	if (f_peak > 1.0f) {
-		const float total_sq = fx * fx + fy * fy;
-		const float peak_sq = f_peak * f_peak;
-
-		if (total_sq > peak_sq) {
-			const float scale = f_peak / std::sqrt(total_sq);
-			fx *= scale;
-			fy *= scale;
-		}
-	} else {
-		// Near-zero load. Tire has essentially no grip. Zero the forces.
-		fx = 0.0f;
-		fy = 0.0f;
-	}
-		
+    if (f_peak_x > 1.0f) {
+    // Per-axis ellipse: (fx/fx_peak)^2 + (fy/fy_peak)^2 <= 1.
+    // When camber_grip == 1.0 (no camber), this reduces exactly to the
+    // previous circular constraint — no regression for non-cambered tiers.
+    const float nx = fx / f_peak_x;
+    const float ny = fy / f_peak_y;
+    const float ellipse = nx * nx + ny * ny;
+    if (ellipse > 1.0f) {
+        const float scale = 1.0f / std::sqrt(ellipse);
+        fx *= scale;
+        fy *= scale;
+    }
+    } else {
+    fx = 0.0f;
+    fy = 0.0f;
+    }
 	output.moment_z = -fy * m_pneumatic_trail;
 
 	output.force_x = fx;

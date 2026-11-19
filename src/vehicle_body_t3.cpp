@@ -38,13 +38,20 @@ void VehicleBodyT3::_bind_methods() {
 
 // Anti-roll bars
 void VehicleBodyT3::set_arb_front(float p_val) {
-	m_arb_front = p_val < 0.0f ? 0.0f : p_val;
+    // Cap at 2× spring rate — anything above is physically meaningless
+    // and produces dangerous jacking forces at tiny compressions.
+    const float cap = m_front_left.spring_rate * 2.0f;
+    m_arb_front = Math::clamp(p_val, 0.0f, cap);
 }
+
 float VehicleBodyT3::get_arb_front() const { return m_arb_front; }
 
 void VehicleBodyT3::set_arb_rear(float p_val) {
-	m_arb_rear = p_val < 0.0f ? 0.0f : p_val;
+    const float cap = m_rear_left.spring_rate * 2.0f;
+    m_arb_rear = Math::clamp(p_val, 0.0f, cap);
 }
+
+
 float VehicleBodyT3::get_arb_rear() const { return m_arb_rear; }
 
 // Ackermann
@@ -70,12 +77,24 @@ float VehicleBodyT3::get_camber_rear() const { return m_camber_rear; }
 //
 
 // Anti-roll bar hook. Force is proportional to the difference in
-// compression between opposite corners on the same axle. Net vertical
-// force on the axle is unchanged; only the left/right distribution shifts.
+// compression between opposite corners on the same axle.
 float VehicleBodyT3::extra_corner_force(int p_corner_index, float p_compression,
-		float p_opposite_compression) const {
-	const float arb_stiffness = (p_corner_index < 2) ? m_arb_front : m_arb_rear;
-	return arb_stiffness * (p_compression - p_opposite_compression);
+        float p_opposite_compression) const {
+    const float arb_stiffness = (p_corner_index < 2) ? m_arb_front : m_arb_rear;
+    float arb_force = arb_stiffness * (p_compression - p_opposite_compression);
+
+    // Cap at 20% of the spring rate (2,000 N for the default 10,000 N/m spring).
+    // This is the largest ARB force that can be applied without any risk
+    // of driving the opposite tire's total load negative (which would clamp
+    // and cause the "ARB jacking" that lifts the car and kills grip).
+    // Physically: an ARB above 20-30% of spring rate is unrealistic anyway.
+    const float spring_rate = (p_corner_index < 2) 
+        ? m_front_left.spring_rate : m_rear_left.spring_rate;
+    const float max_arb = spring_rate * 0.2f;
+
+    if (arb_force >  max_arb) arb_force =  max_arb;
+    if (arb_force < -max_arb) arb_force = -max_arb;
+    return arb_force;
 }
 
 // Camber hook. Physical camber is negative when the top of the wheel
@@ -127,8 +146,11 @@ float VehicleBodyT3::corner_steer_angle(int p_corner_index, float p_base_steer) 
 		const float steer_outer = turn_sign * std::atan(m_wheel_base / R_outer);
 
 		const bool is_left_wheel = (p_corner_index == 0);
-		const bool is_inner = (turn_sign > 0.0f && is_left_wheel) ||
-							  (turn_sign < 0.0f && !is_left_wheel);
+		// Inner wheel = the one on the inside of the turn (smaller radius)
+        // Right turn (turn_sign > 0) → inside = right side → NOT left wheel
+         // Left turn  (turn_sign < 0) → inside = left side  → IS left wheel
+        const bool is_inner = (turn_sign > 0.0f && !is_left_wheel) ||
+                      (turn_sign < 0.0f && is_left_wheel);
 
 		const float ackermann_angle = is_inner ? steer_inner : steer_outer;
 		base = base + m_ackermann_factor * (ackermann_angle - base);

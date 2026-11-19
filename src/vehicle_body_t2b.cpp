@@ -148,40 +148,68 @@ void VehicleBodyT2b::step(double p_delta) {
 	float M_yaw = 0.0f;
 	WheelOutput tire_out[4];
 
-	const float drive_per_wheel = m_throttle * m_max_engine_torque * 0.25f;
+// Drive split. 0 = AWD (50/50), 1 = RWD (0/100), 2 = FWD (100/0).
+// m_drive_layout is a base-class property; it's been ignored by the tier
+// since T1. Fixed here so per-layout handling matches the property semantics.
+float drive_front_frac, drive_rear_frac;
+switch (m_drive_layout) {
+    case 1: drive_front_frac = 0.0f; drive_rear_frac = 1.0f; break;  // RWD
+    case 2: drive_front_frac = 1.0f; drive_rear_frac = 0.0f; break;  // FWD
+    default: drive_front_frac = 0.5f; drive_rear_frac = 0.5f; break; // AWD
+}
 
-	for (int i = 0; i < 4; i++) {
-		const float corner_steer = (i < 2) ? steer_angle : 0.0f;
-		const float vz_corner = vz_body - m_yaw_rate * x_pos[i];
+// Per-wheel drive: split axle fraction across its two wheels.
+float drive_per_wheel[4];
+drive_per_wheel[0] = m_throttle * m_max_engine_torque * drive_front_frac * 0.5f; // FL
+drive_per_wheel[1] = m_throttle * m_max_engine_torque * drive_front_frac * 0.5f; // FR
+drive_per_wheel[2] = m_throttle * m_max_engine_torque * drive_rear_frac  * 0.5f; // RL
+drive_per_wheel[3] = m_throttle * m_max_engine_torque * drive_rear_frac  * 0.5f; // RR
 
-		WheelInput in;
-        in.dt = dt;
-		in.steer_angle = corner_steer;
-		in.angular_velocity = m_omega[i];
-		in.torque = drive_per_wheel;
-		if (i < 2) {
-			in.brake_torque = m_brake_input * m_max_brake_torque * 0.35f;
-		} else {
-			in.brake_torque = m_brake_input * m_max_brake_torque * 0.15f;
-		}
-		in.vertical_load = corner_load[i];
-		in.friction_coefficient = 1.0f;
-		in.wheel_radius = m_wheel_radius;
-		in.velocity_longitudinal = vx_body;
-		in.velocity_lateral = vz_corner;
+// Per-wheel brake. m_brake_bias = fraction to FRONT axle (0.7 = 70% front).
+const float brake_front_per_wheel = m_brake_input * m_max_brake_torque * m_brake_bias        * 0.5f;
+const float brake_rear_per_wheel  = m_brake_input * m_max_brake_torque * (1.0f - m_brake_bias) * 0.5f;
 
-		const WheelOutput out = m_tires[i]->step(in);
-		tire_out[i] = out;
+float brake_per_wheel[4];
+brake_per_wheel[0] = brake_front_per_wheel; // FL
+brake_per_wheel[1] = brake_front_per_wheel; // FR
+brake_per_wheel[2] = brake_rear_per_wheel;  // RL
+brake_per_wheel[3] = brake_rear_per_wheel;  // RR
 
-		const float cs = std::cos(corner_steer);
-		const float ss = std::sin(corner_steer);
-		const float Fx_body_i = out.force_x * cs - out.force_y * ss;
-		const float Fz_body_i = out.force_x * ss + out.force_y * cs;
+for (int i = 0; i < 4; i++) {
+    const float corner_steer = (i < 2) ? steer_angle : 0.0f;
 
-		total_Fx_body += Fx_body_i;
-		total_Fz_body += Fz_body_i;
-		M_yaw -= Fz_body_i * x_pos[i];
-	}
+    // Full contact-patch velocity accounting for body rotation rates.
+    // r = (x_pos, -cg_height, z_pos); ω = (roll, yaw, pitch) about (X, Y, Z).
+    // vx = vx_body + yaw_rate·z + pitch_rate·h
+    // vz = vz_body − yaw_rate·x − roll_rate·h
+    const float vx_corner = vx_body + m_yaw_rate * z_pos[i] + m_pitch_rate * m_cg_height;
+    const float vz_corner = vz_body - m_yaw_rate * x_pos[i] - m_roll_rate * m_cg_height;
+
+    WheelInput in;
+    in.dt = dt;
+    in.steer_angle = corner_steer;
+    in.angular_velocity = m_omega[i];
+    in.torque = drive_per_wheel[i];
+    in.brake_torque = brake_per_wheel[i];
+    in.vertical_load = corner_load[i];
+    in.friction_coefficient = m_base_friction;    
+    in.wheel_radius = m_wheel_radius;
+    in.velocity_longitudinal = vx_corner;
+    in.velocity_lateral = vz_corner;
+
+    const WheelOutput out = m_tires[i]->step(in);
+    tire_out[i] = out;
+
+    const float cs = std::cos(corner_steer);
+    const float ss = std::sin(corner_steer);
+    const float Fx_body_i = out.force_x * cs - out.force_y * ss;
+    const float Fz_body_i = out.force_x * ss + out.force_y * cs;
+
+    total_Fx_body += Fx_body_i;
+    total_Fz_body += Fz_body_i;
+    // My = rz·Fx − rx·Fz. Previously only the −rx·Fz term was present 
+    M_yaw += z_pos[i] * Fx_body_i - x_pos[i] * Fz_body_i;
+}	
 
 	// --- 7. Body forces -> world ---
 	const float cy_w = std::cos(m_yaw);
@@ -208,8 +236,18 @@ void VehicleBodyT2b::step(double p_delta) {
 	apply_resistance(dt);
 
 	// --- 10. Linear ---
-	m_velocity.x += (fx_world / m_mass) * dt;
-	m_velocity.z += (fz_world / m_mass) * dt;
+   m_velocity.x += (fx_world / m_mass) * dt;
+   m_velocity.z += (fz_world / m_mass) * dt;
+
+   // Post-integration low-speed snap (same rationale as T2c).
+   if (m_throttle < 0.01f && m_velocity.length_squared() < 0.09f) {
+    m_velocity.x = 0.0f;
+    m_velocity.z = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        m_omega[i] = 0.0f;
+    }
+    m_yaw_rate = 0.0f;
+    }
 
 	// --- 11. Yaw ---
 	const float yaw_inertia = m_yaw_inertia;
@@ -251,12 +289,9 @@ void VehicleBodyT2b::step(double p_delta) {
 
 	// --- 16. Wheel spin (base) ---
 	for (int i = 0; i < 4; i++) {
-		const float brake_torque = (i < 2)
-				? m_brake_input * m_max_brake_torque * 0.35f
-				: m_brake_input * m_max_brake_torque * 0.15f;
-		integrate_wheel_spin(i, tire_out[i].force_x, drive_per_wheel,
-				brake_torque, dt, 1.0f);
-	}
+    integrate_wheel_spin(i, tire_out[i].force_x, drive_per_wheel[i],
+            brake_per_wheel[i], dt, 1.0f);
+  }
 }
 
 //

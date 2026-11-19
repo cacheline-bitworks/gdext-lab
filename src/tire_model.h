@@ -7,7 +7,7 @@ using namespace godot;
 
 // Shared simulation constant. Defined here so V1 and V2 can't drift.
 namespace TireConstants {
-inline constexpr float SLIP_EPSILON = 2.0f;
+inline constexpr float SLIP_EPSILON = 0.5f;
 }
 
 // 

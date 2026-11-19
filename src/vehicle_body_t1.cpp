@@ -64,9 +64,9 @@ void VehicleBodyT1::step(double p_delta) {
 	front_input.steer_angle = steer_angle;
 	front_input.angular_velocity = m_omega[0];
 	front_input.torque = m_throttle * m_max_engine_torque * 0.5f;
-	front_input.brake_torque = m_brake_input * m_max_brake_torque * 0.7f;
+	front_input.brake_torque = m_brake_input * m_max_brake_torque * m_brake_bias;
 	front_input.vertical_load = front_load;
-	front_input.friction_coefficient = 1.0f;
+	front_input.friction_coefficient = m_base_friction;
 	front_input.wheel_radius = m_wheel_radius;
 	front_input.velocity_longitudinal = vx_body;
 	front_input.velocity_lateral = vz_body - m_yaw_rate * m_cg_to_front;
@@ -76,9 +76,9 @@ void VehicleBodyT1::step(double p_delta) {
 	rear_input.steer_angle = 0.0f;
 	rear_input.angular_velocity = m_omega[1];
 	rear_input.torque = m_throttle * m_max_engine_torque * 0.5f;
-	rear_input.brake_torque = m_brake_input * m_max_brake_torque * 0.3f;
+	rear_input.brake_torque = m_brake_input * m_max_brake_torque * (1 - m_brake_bias);
 	rear_input.vertical_load = rear_load;
-	rear_input.friction_coefficient = 1.0f;
+	rear_input.friction_coefficient = m_base_friction;
 	rear_input.wheel_radius = m_wheel_radius;
 	rear_input.velocity_longitudinal = vx_body;
 	rear_input.velocity_lateral = vz_body + m_yaw_rate * m_cg_to_rear;
@@ -86,7 +86,9 @@ void VehicleBodyT1::step(double p_delta) {
 
 	// --- 5. Tires ---
 	const WheelOutput front_out = m_front_tire->step(front_input);
+	m_wheel_outputs[0] = front_out;
 	const WheelOutput rear_out = m_rear_tire->step(rear_input);
+	m_wheel_outputs[1] = rear_out;
 
 	// --- 6. Sum forces in body frame ---
 	// Front wheel is steered: rotate its local force into body frame.
@@ -118,8 +120,9 @@ void VehicleBodyT1::step(double p_delta) {
 	// --- 10. Yaw integration ---
 	const float yaw_inertia = m_yaw_inertia;
 	const float linear_speed = m_velocity.length();
-	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);
-	const float yaw_damping = -m_yaw_rate * 200.0f * damping_scale;
+	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);// for now,for stability at idle
+	const float yaw_damping = -m_yaw_rate * 30.0f;  // remove fake anti-spin
+
 	const float yaw_accel = (mz_body + yaw_damping) / yaw_inertia;
 	m_yaw_rate += yaw_accel * dt;
 	m_yaw += m_yaw_rate * dt;

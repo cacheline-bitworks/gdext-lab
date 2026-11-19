@@ -2,6 +2,9 @@
 
 #include <godot_cpp/variant/quaternion.hpp>
 #include <godot_cpp/variant/vector3.hpp>
+#include <godot_cpp/classes/sphere_shape3d.hpp>
+#include <godot_cpp/classes/physics_shape_query_parameters3d.hpp>
+
 
 #include "vehicle_body.h"
 #include "tire_model.h"
@@ -14,9 +17,9 @@ using namespace godot;
 // CornerConfigT2c - per-corner suspension parameters
 // 
 struct CornerConfigT2c {
-	float spring_rate = 15000.0f;
-	float damper_bump = 2000.0f;
-	float damper_rebound = 6000.0f;
+	float spring_rate = 70000.0f;
+	float damper_bump = 15000.0f;
+	float damper_rebound = 7000.0f;
 };
 
 // 
@@ -45,11 +48,7 @@ class VehicleBodyT2c : public VehicleBody {
 	float m_downforce_coefficient = 0.00f;
 	float m_frontal_area = 2.20f;
 
-	// Suspension per corner
-	CornerConfigT2c m_front_left;
-	CornerConfigT2c m_front_right;
-	CornerConfigT2c m_rear_left;
-	CornerConfigT2c m_rear_right;
+    	
 
   	// Tires (order: FL, FR, RL, RR). Abstract base for runtime selection.
 	Ref<TireModel> m_tires[4];
@@ -57,11 +56,33 @@ class VehicleBodyT2c : public VehicleBody {
 protected:
 	static void _bind_methods();
 
+	
+	// Suspension per corner. Protected (not private) so T3 can:
+	//   - Cap ARB stiffness against the physical spring rate
+	//   - Clamp ARB force against it in extra_corner_force()
+	// T3 is a deliberate extension of T2c, not an outsider; these values
+	// are the physical parameters a subclass needs to reason about.
+	// Everything else in T2c stays private.
+	CornerConfigT2c m_front_left;
+	CornerConfigT2c m_front_right;
+	CornerConfigT2c m_rear_left;
+	CornerConfigT2c m_rear_right;
+
 	// Subclass hooks
 	virtual float extra_corner_force(int p_corner_index, float p_compression,
-			float p_opposite_compression) const;
+	float p_opposite_compression) const;
 	virtual float corner_steer_angle(int p_corner_index, float p_base_steer) const;
 	virtual float corner_camber_angle(int p_corner_index) const;
+
+	Vector3 m_wheel_world_positions[4];
+
+    // -- CACHED SPHERE CAST DATA --
+	Ref<SphereShape3D> m_sphere_shape;
+	Ref<PhysicsShapeQueryParameters3D> m_cast_query;
+
+	// Stores the actual physics values for the frontend to read
+	float m_corner_loads[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	float m_corner_compressions[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
 public:
 	VehicleBodyT2c();
@@ -76,6 +97,11 @@ public:
 	Quaternion get_orientation() const;
 	Vector3 get_angular_velocity() const;
 
+	float get_camber_angle_for_corner(int p_index) const;
+
+	Vector3 get_wheel_mount_position(int p_index) const;
+	Vector3 get_wheel_world_position(int p_index) const;
+
 	// Aero accessors
 	void set_drag_coefficient(float p_val);
 	float get_drag_coefficient() const;
@@ -84,7 +110,14 @@ public:
 	void set_frontal_area(float p_val);
 	float get_frontal_area() const;
 
-	// Diagnostics
+	float get_wheel_radius() const;
+	float get_suspension_travel() const;
+
+
+// NOTE: get_corner_load() uses body-frame geometry only. It does not
+// query the physics server, so it will report nonzero loads for an
+// airborne car. For accurate load during raycast suspension, read
+// the value computed inside step().
 	float get_corner_load(int p_index) const;
 	float get_corner_compression(int p_index) const;
 	float get_steer_angle_for_corner(int p_index) const;

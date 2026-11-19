@@ -84,8 +84,8 @@ void SimulatedEntity::set_accumulator(float p_acc) {
 		p_acc = 0.0f;
 	}
 	// 5 seconds is a generous ceiling — no single frame should bank more.
-	if (p_acc > 5.0f) {
-		p_acc = 5.0f;
+	if (p_acc > 20.0f) {
+		p_acc = 20.0f;
 	}
 	m_accumulator = p_acc;
 }

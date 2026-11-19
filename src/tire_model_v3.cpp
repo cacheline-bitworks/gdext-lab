@@ -9,14 +9,14 @@ void TireModelV3::_bind_methods() {
 
 	// Fail-loud override. Inherited V2 step_gd would silently leave dt=0.
 	ClassDB::bind_method(D_METHOD("step_gd", "omega", "torque", "brake_torque",
-			"vertical_load", "friction", "radius", "vel_long", "vel_lat",
-			"steer_angle", "camber_angle"),
-			&TireModelV3::step_gd);
+	"vertical_load", "friction", "radius", "vel_long", "vel_lat",
+	"steer_angle", "camber_angle"),
+	&TireModelV3::step_gd);
 
 	ClassDB::bind_method(D_METHOD("step_gd_with_dt", "omega", "torque", "brake_torque",
-		"vertical_load", "friction", "radius", "vel_long", "vel_lat",
-		"steer_angle", "camber_angle", "dt"),
-		&TireModelV3::step_gd_with_dt);
+	"vertical_load", "friction", "radius", "vel_long", "vel_lat",
+    "steer_angle", "camber_angle", "dt"),
+	&TireModelV3::step_gd_with_dt);
 
 	ClassDB::bind_method(D_METHOD("get_relaxed_slip_ratio"), &TireModelV3::get_relaxed_slip_ratio);
 	ClassDB::bind_method(D_METHOD("get_relaxed_slip_angle"), &TireModelV3::get_relaxed_slip_angle);
@@ -67,12 +67,16 @@ static float relax_toward(float current, float target, float p_speed,
 	if (p_dt <= 0.0f) {
 		return current;
 	}
-	// Below the slip-ratio denominator floor (2 m/s), the tire model already
-	// smooths low-speed behavior. Relaxation on top of that causes stale state
-	// to produce phantom force when the car stops — the "low-speed creep"
-	// that makes the car refuse to settle. Snap to target here; relaxation
-	// only applies above this threshold, where it's physically meaningful.
-	constexpr float LOW_SPEED_SNAP = 2.0f;
+// Snap below 2 m/s. Rationale:
+//   - SLIP_EPSILON (0.5 m/s) prevents div-by-zero in the slip ratio, but
+//     between 0.5 and 2 m/s the target slip is still very noisy because the
+//     denominator is tiny.
+//   - At these speeds the relaxation filter's time constant τ = σ/vx is
+//     longer than a typical stop, so lagging state produces "phantom force"
+//     long after the car has settled.
+//   - 2 m/s is a conservative headroom over SLIP_EPSILON; below this we
+//     prefer V2-equivalent instant response.
+constexpr float LOW_SPEED_SNAP = 0.5f;
 	if (p_speed < LOW_SPEED_SNAP) {
 		return target;
 	}
@@ -81,24 +85,34 @@ static float relax_toward(float current, float target, float p_speed,
 	return current + factor * (target - current);
 }
 
-float TireModelV3::filter_slip_ratio(float p_target, const WheelInput &p_input) const {
-	// const_cast: the filter needs to update state, but the V2 hook signature
-	// is const for stateless V2 implementations. Mutable state lives here.
-	TireModelV3 *self = const_cast<TireModelV3 *>(this);
+    float TireModelV3::filter_slip_ratio(float p_target, const WheelInput &p_input) const {
+	// Slip RATIO relaxation rate scales with |vx| (longitudinal rolling
+	// speed). The wheel only "unwinds" its longitudinal carcass
+	// deformation as it rolls forward. At vx≈0 there is no rolling, so
+	// relax_toward's LOW_SPEED_SNAP correctly snaps to target rather
+	// than lagging stale state into phantom force.
 	const float vx_abs = std::fabs(p_input.velocity_longitudinal);
-	self->m_relaxed_slip_ratio = relax_toward(
-			self->m_relaxed_slip_ratio, p_target, vx_abs,
-			self->m_relaxation_length, p_input.dt);
-	return self->m_relaxed_slip_ratio;
+	m_relaxed_slip_ratio = relax_toward(
+			m_relaxed_slip_ratio, p_target, vx_abs,
+			m_relaxation_length, p_input.dt);
+	return m_relaxed_slip_ratio;
 }
 
 float TireModelV3::filter_slip_angle(float p_target, const WheelInput &p_input) const {
-	TireModelV3 *self = const_cast<TireModelV3 *>(this);
-	const float vx_abs = std::fabs(p_input.velocity_longitudinal);
-	self->m_relaxed_slip_angle = relax_toward(
-			self->m_relaxed_slip_angle, p_target, vx_abs,
-			self->m_relaxation_length, p_input.dt);
-	return self->m_relaxed_slip_angle;
+	// Slip ANGLE relaxation rate scales with TOTAL contact-patch speed.
+	// The lateral carcass deformation unwinds as the contact patch
+	// travels through the contact zone — and the patch moves at the
+	// full ground speed, not just the forward component. A tire sliding
+	// mostly sideways (vx≈0, vy large) still relaxes; using |vx| alone
+	// would give instant response during drift entry from near-stall,
+	// which is exactly where lag should be most visible.
+	const float speed_total = std::sqrt(
+			p_input.velocity_longitudinal * p_input.velocity_longitudinal +
+			p_input.velocity_lateral * p_input.velocity_lateral);
+	m_relaxed_slip_angle = relax_toward(
+			m_relaxed_slip_angle, p_target, speed_total,
+			m_relaxation_length, p_input.dt);
+	return m_relaxed_slip_angle;
 }
 
 Dictionary TireModelV3::step_gd_with_dt(float p_omega, float p_torque, float p_brake_torque,

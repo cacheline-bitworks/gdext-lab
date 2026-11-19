@@ -137,7 +137,7 @@ void VehicleBodyT2a::step(double p_delta) {
 	front_input.torque = m_throttle * m_max_engine_torque * 0.5f;
 	front_input.brake_torque = m_brake_input * m_max_brake_torque * 0.7f;
 	front_input.vertical_load = front_load;
-	front_input.friction_coefficient = 1.0f;
+	front_input.friction_coefficient = m_base_friction;
 	front_input.wheel_radius = m_wheel_radius;
 	front_input.velocity_longitudinal = vx_body;
 	front_input.velocity_lateral = vz_body - m_yaw_rate * m_cg_to_front;
@@ -149,7 +149,7 @@ void VehicleBodyT2a::step(double p_delta) {
 	rear_input.torque = m_throttle * m_max_engine_torque * 0.5f;
 	rear_input.brake_torque = m_brake_input * m_max_brake_torque * 0.3f;
 	rear_input.vertical_load = rear_load;
-	rear_input.friction_coefficient = 1.0f;
+	rear_input.friction_coefficient = m_base_friction;
 	rear_input.wheel_radius = m_wheel_radius;
 	rear_input.velocity_longitudinal = vx_body;
 	rear_input.velocity_lateral = vz_body + m_yaw_rate * m_cg_to_rear;
@@ -190,7 +190,7 @@ void VehicleBodyT2a::step(double p_delta) {
 	const float yaw_inertia = m_yaw_inertia;
 	const float linear_speed = m_velocity.length();
 	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);
-	const float yaw_damping = -m_yaw_rate * 200.0f * damping_scale;
+    const float yaw_damping = -m_yaw_rate * 30.0f;	
 	const float yaw_accel = (mz_body + yaw_damping) / yaw_inertia;
 	m_yaw_rate += yaw_accel * dt;
 	m_yaw += m_yaw_rate * dt;

@@ -26,10 +26,12 @@ class TireModelV3 : public TireModelV2 {
 	// Relaxation length (meters). Larger = slower response.
 	float m_relaxation_length = 0.5f;
 
-	// State: filtered slip values, updated each step
-	float m_relaxed_slip_ratio = 0.0f;
-	float m_relaxed_slip_angle = 0.0f;
-
+    // State: filtered slip values, updated each step
+	// mutable: filter_slip_ratio/filter_slip_angle are const by V2's hook
+	// signature, but the relaxation filter must advance state per step.
+	mutable float m_relaxed_slip_ratio = 0.0f;
+	mutable float m_relaxed_slip_angle = 0.0f;
+	
 protected:
 	static void _bind_methods();
 

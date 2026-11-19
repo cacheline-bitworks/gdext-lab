@@ -19,8 +19,8 @@ class VehicleBodyT3 : public VehicleBodyT2c {
 	GDCLASS(VehicleBodyT3, VehicleBodyT2c)
 
 	// Anti-roll bars (T3a)
-	float m_arb_front = 20000.0f;
-	float m_arb_rear = 12000.0f;
+	float m_arb_front = 3000.0f;
+	float m_arb_rear = 2000.0f;
 
 	// Ackermann factor (T3b). 0.0 = no Ackermann, 1.0 = perfect (100%).
 	float m_ackermann_factor = 0.7f;

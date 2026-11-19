@@ -23,9 +23,13 @@ void TireModelV4::_bind_methods() {
 
 
 void TireModelV4::set_ambient_temperature(float p_val) {
-	m_ambient_temp = p_val;
+    m_ambient_temp = Math::clamp(p_val, -30.0f, 60.0f);
+    // We Do NOT reset m_temperature here. We let the physics integration
+    // drift it toward the new ambient naturally — that's what the
+    // cooling term is for. (Setting ambient to 50°C means "the air
+    // is hot" — the tire warms up over the next few seconds, not
+    // instantly.)
 }
-
 float TireModelV4::get_ambient_temperature() const {
 	return m_ambient_temp;
 }
@@ -35,7 +39,7 @@ float TireModelV4::get_temperature() const {
 }
 
 void TireModelV4::set_temperature(float p_val) {
-	m_temperature = p_val;
+    m_temperature = Math::clamp(p_val, 0.0f, 150.0f);
 }
 
 void TireModelV4::set_heating_rate(float p_val) {
@@ -56,60 +60,69 @@ void TireModelV4::reset() {
 // The Grip Multiplier
 // 
 float TireModelV4::get_grip_multiplier() const {
-	// Grip window anchored on m_optimal_temp (default 90 C).
-	// Below cold_temp: grip rises from 70% to 100% as temp approaches it.
-	// Optimal window: full grip.
-	// Above overheat_temp: grip falls off toward 80% at 130 C.
-	const float cold_temp      = m_optimal_temp - 40.0f;  // 50 C when optimal = 90
-	const float cold_floor     = cold_temp - 30.0f;       // 20 C
-	const float overheat_temp  = m_optimal_temp + 20.0f;  // 110 C
-	const float overheated_floor = overheat_temp + 20.0f; // 130 C
+    const float cold_temp      = m_optimal_temp - 40.0f;
+    const float cold_floor     = cold_temp - 30.0f;
+    const float overheat_temp  = m_optimal_temp + 20.0f;
+    const float overheated_floor = overheat_temp + 20.0f;
 
-	if (m_temperature < cold_temp) {
-		return 0.7f + 0.3f * ((m_temperature - cold_floor) / (cold_temp - cold_floor));
-	} else if (m_temperature > overheat_temp) {
-		return 1.0f - 0.2f * ((m_temperature - overheat_temp) / (overheated_floor - overheat_temp));
-	}
-	return 1.0f;
+    float grip;
+    if (m_temperature < cold_temp) {
+        grip = 0.7f + 0.3f * ((m_temperature - cold_floor) / (cold_temp - cold_floor));
+    } else if (m_temperature > overheat_temp) {
+        grip = 1.0f - 0.2f * ((m_temperature - overheat_temp) / (overheated_floor - overheat_temp));
+    } else {
+        grip = 1.0f;
+    }
+    // Floor at 0.3 so a cold/overheated tire still has SOME grip.
+    // Real tires don't go to zero — they degrade to "greasy" (~30-40% of peak),
+    // not to zero (or worse, negative). Silent force-reversal is the worst bug.
+    return Math::clamp(grip, 0.3f, 1.0f);
 }
 // 
 // Override effective_mu to scale grip
 // 
 float TireModelV4::effective_mu(float p_load, float p_friction) const {
-	// Ask V2 for the base mu (with load sensitivity)
-	float base_mu = TireModelV2::effective_mu(p_load, p_friction);
-	
-	// Scale it by the temperature
-	return base_mu * get_grip_multiplier();
+    float base_mu = TireModelV2::effective_mu(p_load, p_friction);
+    // Clamp again — V2's clamp is on the pre-temperature value.
+    // Multiplying by grip_multiplier can re-introduce invalid values.
+    return Math::clamp(base_mu * get_grip_multiplier(), 0.05f, 2.0f);
 }
 
 // 
 // Override step() to update temperature
 // 
 WheelOutput TireModelV4::step(const WheelInput &p_input) {
-	// 1. Ask V3 (which calls V2) to calculate the forces
-	WheelOutput output = TireModelV3::step(p_input);
+    WheelOutput output = TireModelV3::step(p_input);
 
-	// 2. Calculate slip power (how much the tire is sliding)
-	// Power = |Force| * |Velocity|
-	const float slip_vel_x = std::fabs(p_input.angular_velocity * p_input.wheel_radius - p_input.velocity_longitudinal);
-	const float slip_vel_y = std::fabs(p_input.velocity_lateral);
-	
-	const float power_x = std::fabs(output.force_x) * slip_vel_x;
-	const float power_y = std::fabs(output.force_y) * slip_vel_y;
-	const float total_slip_power = power_x + power_y;
+    // Slip power = |F| * |slip_velocity|, summed over both axes.
+    const float slip_vel_x = std::fabs(
+        p_input.angular_velocity * p_input.wheel_radius - p_input.velocity_longitudinal);
+    const float slip_vel_y = std::fabs(p_input.velocity_lateral);
 
-	// 3. Update temperature
-	// Heat up from friction, cool down from airflow (proportional to speed)
-	const float cooling_speed_factor = 1.0f + std::fabs(p_input.velocity_longitudinal) * 0.1f;
-	const float heat_gained = total_slip_power * m_heating_rate * (float)p_input.dt;
-	const float heat_lost = (m_temperature - m_ambient_temp) * m_cooling_rate * cooling_speed_factor * (float)p_input.dt;
+    const float power_x = std::fabs(output.force_x) * slip_vel_x;
+    const float power_y = std::fabs(output.force_y) * slip_vel_y;
+    const float total_slip_power = power_x + power_y;
 
-	m_temperature += heat_gained - heat_lost;
+    // Airflow = total vehicle speed (tire sees airflow from any direction).
+    // A car drifting at 40 m/s sideways has near-zero longitudinal velocity
+    // but maximum cooling — this is why the tire doesn't overheat during
+    // sustained drifts in the sim.
+    const float total_speed = std::sqrt(
+        p_input.velocity_longitudinal * p_input.velocity_longitudinal +
+        p_input.velocity_lateral * p_input.velocity_lateral);
+    const float cooling_speed_factor = 1.0f + total_speed * 0.1f;
 
-	// Clamp to realistic bounds
-	if (m_temperature < m_ambient_temp) m_temperature = m_ambient_temp;
-	if (m_temperature > 150.0f) m_temperature = 150.0f;
+    const float heat_gained = total_slip_power * m_heating_rate * (float)p_input.dt;
+    const float heat_lost = (m_temperature - m_ambient_temp) * m_cooling_rate
+                          * cooling_speed_factor * (float)p_input.dt;
 
-	return output;
+    m_temperature += heat_gained - heat_lost;
+
+    // Absolute bounds only — do NOT clamp to ambient here.
+    // Natural integration drifts temperature toward ambient via the cooling
+    // term. If ambient suddenly rises to 50°C, the tire warms over seconds
+    // (realistic) instead of teleporting to 50°C in one frame (surprising).
+    m_temperature = Math::clamp(m_temperature, 0.0f, 150.0f);
+
+    return output;
 }
