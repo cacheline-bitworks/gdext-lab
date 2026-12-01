@@ -1,10 +1,13 @@
 #pragma once
 
+#include <cmath>
+
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
 #include "simulated_entity.h"
 #include "tire_model.h"
+#include "drivetrain_base.h"
 
 using namespace godot;
 
@@ -28,6 +31,13 @@ class VehicleBody : public SimulatedEntity {
 	GDCLASS(VehicleBody, SimulatedEntity)
 
 protected:
+	// Optional override for tiers that supply their own aero drag model.
+	// When true, apply_resistance() skips the 0.4*v^2 drag term but still
+	// applies rolling resistance and anti-creep damping. T2c overrides this
+	// — it runs a proper 0.5*rho*Cd*A*v^2 model in step() that was being
+	// double-applied with the base drag (~2x real drag at speed).
+	virtual bool has_custom_drag() const { return false; }
+
   	// --- Mass and geometry ---
 	float m_mass = 800.0f;
 	float m_wheel_base = 2.6f;
@@ -47,7 +57,7 @@ protected:
         Vector3(-1.3f, -0.1f, 0.8f)  // RR
 	};
 	// Tuning parameters
-	float m_brake_bias = 0.6f; //60% to rear
+	float m_brake_bias = 0.6f; // Fraction to FRONT axle (0.6 = 60% front, 40% rear)
 	int m_drive_layout = 0; // 0 =awd 1 RWD , 2 = FWD
 	float m_base_friction = 1.1f; // Tire grip(1.0 = dry)
     
@@ -59,13 +69,30 @@ protected:
 	RID m_chassis_rid;
 
 	// Yaw inertia (kg·m²). Used by scalar-yaw tiers (T1, T2a, T2b).
-	// 3000 is realistic for a 1200 kg sedan. The thin-rod formula
-	// m * L² / 12 underestimates real cars by 4-5x because mass is
-	// concentrated near the center, not at the bumpers.
+	// Default 3000 matches an ~800 kg car with the default 2.6 m wheelbase.
+	// Call update_derived_inertias() after changing mass or wheelbase —
+	// the formula (0.15 * m * L²) tracks real cars across sizes:
+	//   800 kg, 2.6 m → 811  (default, close to 3000 scale)
+	//   1200 kg, 2.8 m → 1411 (sedan)
+	//   12000 kg, 6.0 m → 64800 (bus)
+	// The thin-rod formula (m*L²/12) underestimates by 4-5x because mass
+	// concentrates near the center; 0.15 is the empirical car factor.
 	float m_yaw_inertia = 3000.0f;
+
+	// Recompute derived inertias from mass and geometry. Call from
+	// set_mass() and set_wheel_base() after those values change.
+	// Base version updates m_yaw_inertia (scalar-yaw tiers).
+	// T2c overrides to also update m_inertia (full 6-DOF tensor).
+	virtual void update_derived_inertias() {
+		m_yaw_inertia = 0.15f * m_mass * m_wheel_base * m_wheel_base;
+	}
 
 	// --- Wheels (order: FL, FR, RL, RR). T1/T2a use slots 0 and 1 only. ---
 	float m_omega[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+	// --- Drivetrain (default installed in constructor) ---
+	// Every tier holds one. Swappable at runtime via set_drivetrain().
+	Ref<DrivetrainBase> m_drivetrain;
 
 	// --- Driver inputs ---
 	float m_throttle = 0.0f;
@@ -73,8 +100,10 @@ protected:
 	float m_steer_input = 0.0f;
 
 	// --- Limits ---
-	float m_max_engine_torque = 3500.0f;
-	float m_max_brake_torque = 10000.0f;
+	// Wheel-side torque. What DrivetrainSimple returns directly, no gearbox.
+    // DrivetrainMid/Advanced use max_engine_torque + gear_ratios + final_drive.
+	float m_max_engine_torque = 2000.0f;
+	float m_max_brake_torque = 6000.0f;
 	float m_max_steer_angle = 0.25f;
 
 	static void _bind_methods();
@@ -84,7 +113,7 @@ protected:
 	void apply_resistance(double p_dt);
 
 	// Aero
-	float m_aero_balance = 0.3f; //0.4 = 40% front , 60% rear
+	float m_aero_balance = 0.3f; // Fraction of downforce at FRONT axle (0.3 = 30% front, 70% rear)
 
 	// Integrate one wheel's angular velocity. p_wheel_multiplier is 2.0 for
 	// bicycle models (one virtual wheel = two physical wheels) and 1.0 for
@@ -95,12 +124,30 @@ protected:
 
 
 public:
-	VehicleBody() = default;
+	VehicleBody();          // installs default DrivetrainSimple
 	~VehicleBody() override = default;
+
+	// Reset to a clean stop. Called by the frontend on respawn/teleport.
+	// Base version clears linear velocity and wheel spin. Subclasses
+	// override to also clear their tier-specific state (orientation,
+	// angular velocity, suspension oscillation, etc.).
+	virtual void reset();
+
+	// --- Drivetrain ---
+	void set_drivetrain(const Ref<DrivetrainBase> &p_drivetrain);
+	Ref<DrivetrainBase> get_drivetrain() const;
+
+	// Convenience forwarding — reads from m_drivetrain->get_engine_rpm().
+	// Returns 0 if no drivetrain is installed (defensive, shouldn't happen).
+	float get_engine_rpm() const;
+    float get_engine_load() const;
+    float get_turbo_pressure() const;
+    int   get_engine_state() const;
 
 	// Driver inputs
 	void set_throttle(float p_val);
 	float get_throttle() const;
+
 	void set_brake(float p_val);
 	float get_brake() const;
 	void set_steer(float p_val);
@@ -111,6 +158,14 @@ public:
 	float get_wheel_omega(int p_index) const; // NEW
 	void set_mass(float p_mass);
 	float get_mass() const;
+
+	// Maximum engine/wheel torque. Used directly by T2a/T2b/T2c/T3 as
+	// wheel-side torque. For T1, the installed DrivetrainSimple has its
+	// own m_max_wheel_torque — call set_max_wheel_torque() on the
+	// drivetrain separately to keep them matched. Both setters exist
+	// deliberately to avoid hidden coupling between body and drivetrain.
+	void set_max_engine_torque(float p_val);
+	float get_max_engine_torque() const;
 
 	void set_cg_to_front(float p_cg);
 	float get_cg_to_front() const;
@@ -127,14 +182,45 @@ public:
 	void set_base_friction(float p_friction);
 	float get_base_friction() const;
 
-		// --- Exposing dimensions to frontend ---
-	void set_wheel_base(float p_val) { m_wheel_base = p_val; }
+	// --- Exposing dimensions to frontend ---
+	void set_wheel_base(float p_val) {
+		// Reject NaN — would propagate into m_cg_to_rear, then into load
+		// split, weight transfer, and geometry offsets; every physics step
+		// downstream would be wrong.
+		if (std::isnan(p_val)) return;
+		// Enforce the same 0.5 m minimum used by set_cg_to_front. Without
+		// this, a wheelbase shorter than cg_to_front + 0.5 produces a
+		// negative m_cg_to_rear (rear arm behind the CG) — physically
+		// impossible and produces negative load split downstream.
+		m_wheel_base = p_val > 0.5f ? p_val : 0.5f;
+		// Re-clamp cg_to_front to the (possibly smaller) wheelbase. The
+		// only way cg_to_front can be out of range after this is if
+		// set_wheel_base was called with a value smaller than the current
+		// cg_to_front + 0.5 — a real frontend scenario (shrinking the car).
+		if (m_cg_to_front < 0.5f) m_cg_to_front = 0.5f;
+		if (m_cg_to_front > m_wheel_base - 0.5f) m_cg_to_front = m_wheel_base - 0.5f;
+		// Recompute rear CG so the order of set_wheel_base / set_cg_to_front
+		// doesn't matter. Without this, calling set_cg_to_front before
+		// set_wheel_base leaves m_cg_to_rear computed from the old wheelbase.
+		m_cg_to_rear = m_wheel_base - m_cg_to_front;
+		update_derived_inertias();
+	}
 	float get_wheel_base() const { return m_wheel_base; }
 	
-	void set_track_width(float p_val) { m_track_width = p_val; }
+	void set_track_width(float p_val) {
+		// Reject NaN — propagates into ackermann geometry and corner
+		// positions in the 4-wheel tiers.
+		if (std::isnan(p_val)) return;
+		m_track_width = p_val;
+	}
 	float get_track_width() const { return m_track_width; }
 
-	void set_wheel_radius(float p_val) { m_wheel_radius = p_val; }
+	void set_wheel_radius(float p_val) {
+		// Reject NaN — m_wheel_radius feeds slip ratio, reaction torque,
+		// and the raycast length in T2c. NaN would poison all three.
+		if (std::isnan(p_val)) return;
+		m_wheel_radius = p_val;
+	}
 	float get_wheel_radius() const { return m_wheel_radius; }
 
 	//Set physics space for raycasting
@@ -158,5 +244,5 @@ public:
 	virtual Ref<TireModel> get_corner_tire(int p_index) const;
 
 	// Convenience: install the same tire at every corner.
-	void set_all_tires(const Ref<TireModel> &p_tire);
+	//void set_all_tires(const Ref<TireModel> &p_tire);
 };

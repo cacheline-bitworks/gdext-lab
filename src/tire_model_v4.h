@@ -39,6 +39,7 @@ public:
 	// V3 already has step() and reset(). We override step() to update the 
 	// temperature, and reset() to cool the tire back down.
 	WheelOutput step(const WheelInput &p_input) override;
+	void idle_step(float p_dt) override;
 	void reset() override;
 
     void set_heating_rate(float p_val);

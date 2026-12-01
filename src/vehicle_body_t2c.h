@@ -17,9 +17,9 @@ using namespace godot;
 // CornerConfigT2c - per-corner suspension parameters
 // 
 struct CornerConfigT2c {
-	float spring_rate = 70000.0f;
-	float damper_bump = 15000.0f;
-	float damper_rebound = 7000.0f;
+	float spring_rate = 50000.0f;
+	float damper_bump = 5000.0f;
+	float damper_rebound = 10000.0f;
 };
 
 // 
@@ -74,6 +74,11 @@ protected:
 	virtual float corner_steer_angle(int p_corner_index, float p_base_steer) const;
 	virtual float corner_camber_angle(int p_corner_index) const;
 
+	// T2c runs its own proper aero drag (0.5*rho*Cd*A*v^2) in step().
+	// Tell apply_resistance() to skip the base 0.4*v^2 drag term, otherwise
+	// the two fire together and give ~2x the drag the tier intends.
+	bool has_custom_drag() const override { return true; }
+
 	Vector3 m_wheel_world_positions[4];
 
     // -- CACHED SPHERE CAST DATA --
@@ -114,10 +119,10 @@ public:
 	float get_suspension_travel() const;
 
 
-// NOTE: get_corner_load() uses body-frame geometry only. It does not
-// query the physics server, so it will report nonzero loads for an
-// airborne car. For accurate load during raycast suspension, read
-// the value computed inside step().
+// NOTE: get_corner_load() returns m_corner_loads, which step() populates
+// from the spherecast contact data each frame. An airborne car reports
+// its aero-only load (suspension_f = 0 + corner_downforce). Before the
+// first step() after construction/reset, all values are 0.
 	float get_corner_load(int p_index) const;
 	float get_corner_compression(int p_index) const;
 	float get_steer_angle_for_corner(int p_index) const;
@@ -127,4 +132,6 @@ public:
 	Ref<TireModel> get_corner_tire(int p_index) const override;
 
 	void step(double p_delta) override;
+
+	void reset() override;
 };

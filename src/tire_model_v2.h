@@ -34,11 +34,14 @@ protected:
 	static void _bind_methods();
 	// Filter hooks for slip values before force computation. Default
 	// implementations return the input unchanged. V3 overrides these to
-	// apply relaxation length (a first-order lag on slip).
-	virtual float filter_slip_ratio(float p_target, const WheelInput &p_input) const {
+	// apply relaxation length (a first-order lag on slip), which mutates
+	// per-tire state — hence non-const. (Earlier versions declared these
+	// const with mutable state members; removing const is cleaner and
+	// catches accidental writes in derived step() implementations.)
+	virtual float filter_slip_ratio(float p_target, const WheelInput &p_input) {
 		return p_target;
 	}
-	virtual float filter_slip_angle(float p_target, const WheelInput &p_input) const {
+	virtual float filter_slip_angle(float p_target, const WheelInput &p_input) {
 		return p_target;
 	}
 

@@ -1,7 +1,7 @@
 #include "vehicle_body_t1.h"
 
 #include <cmath>
-
+#include <godot_cpp/core/math.hpp>
 namespace {
 constexpr float GRAVITY = 9.81f;
 }
@@ -41,6 +41,24 @@ void VehicleBodyT1::step(double p_delta) {
 	if (!m_front_tire.is_valid() || !m_rear_tire.is_valid()) {
 		return;
 	}
+	if (!m_drivetrain.is_valid()) return;
+
+	// --- Drivetrain step ---
+	// Bicycle model: m_omega[0] is the front axle (both front wheels),
+	// m_omega[1] is the rear axle (both rear wheels). Duplicate to four
+	// wheel positions for the drivetrain, and sum pairs on the way back.
+	// One-frame delay: m_omega is from the end of last frame, this frame's
+	// torque is applied at the wheel-spin integrator below.
+	std::array<float, 4> wheel_rpms = {
+		m_omega[0] * RPM_PER_RAD_S,
+		m_omega[0] * RPM_PER_RAD_S,
+		m_omega[1] * RPM_PER_RAD_S,
+		m_omega[1] * RPM_PER_RAD_S,
+	};
+	const DrivetrainResult dr = m_drivetrain->step(wheel_rpms, m_throttle, dt);
+
+	const float front_drive = dr.wheel_torque[0] + dr.wheel_torque[1];
+	const float rear_drive  = dr.wheel_torque[2] + dr.wheel_torque[3];
 
 	// --- 1. World velocity -> body frame ---
 	// Yaw convention: positive yaw rotates the body toward world -Z
@@ -59,12 +77,17 @@ void VehicleBodyT1::step(double p_delta) {
 	const float front_load = total_load * (m_cg_to_rear / m_wheel_base);
 	const float rear_load = total_load * (m_cg_to_front / m_wheel_base);
 
+	// Drive comes from the drivetrain (computed above). Brakes are the body's
+	// responsibility — the drivetrain has no concept of brakes.
+	const float brake_front = m_brake_input * m_max_brake_torque * m_brake_bias;
+	const float brake_rear  = m_brake_input * m_max_brake_torque * (1.0f - m_brake_bias);
+
 	// --- 4. Wheel inputs ---
-	WheelInput front_input;
+	    WheelInput front_input;
 	front_input.steer_angle = steer_angle;
 	front_input.angular_velocity = m_omega[0];
-	front_input.torque = m_throttle * m_max_engine_torque * 0.5f;
-	front_input.brake_torque = m_brake_input * m_max_brake_torque * m_brake_bias;
+	front_input.torque = front_drive;
+	front_input.brake_torque = brake_front;
 	front_input.vertical_load = front_load;
 	front_input.friction_coefficient = m_base_friction;
 	front_input.wheel_radius = m_wheel_radius;
@@ -72,11 +95,11 @@ void VehicleBodyT1::step(double p_delta) {
 	front_input.velocity_lateral = vz_body - m_yaw_rate * m_cg_to_front;
 	front_input.dt = dt;
 
-	WheelInput rear_input;
+    	WheelInput rear_input;
 	rear_input.steer_angle = 0.0f;
 	rear_input.angular_velocity = m_omega[1];
-	rear_input.torque = m_throttle * m_max_engine_torque * 0.5f;
-	rear_input.brake_torque = m_brake_input * m_max_brake_torque * (1 - m_brake_bias);
+	rear_input.torque = rear_drive;
+	rear_input.brake_torque = brake_rear;
 	rear_input.vertical_load = rear_load;
 	rear_input.friction_coefficient = m_base_friction;
 	rear_input.wheel_radius = m_wheel_radius;
@@ -119,28 +142,45 @@ void VehicleBodyT1::step(double p_delta) {
 
 	// --- 10. Yaw integration ---
 	const float yaw_inertia = m_yaw_inertia;
-	const float linear_speed = m_velocity.length();
-	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);// for now,for stability at idle
-	const float yaw_damping = -m_yaw_rate * 30.0f;  // remove fake anti-spin
+    const float yaw_damping = -m_yaw_rate * 30.0f;
 
 	const float yaw_accel = (mz_body + yaw_damping) / yaw_inertia;
 	m_yaw_rate += yaw_accel * dt;
 	m_yaw += m_yaw_rate * dt;
 	if (m_yaw_rate > 20.0f) m_yaw_rate = 20.0f;
 	if (m_yaw_rate < -20.0f) m_yaw_rate = -20.0f;
-	if (m_velocity.length() < 1.0f) m_yaw_rate = 0.0f;
+	
 
 	// --- 11. Position ---
 	m_position.x += m_velocity.x * dt;
 	m_position.z += m_velocity.z * dt;
 
 	// --- 12. Wheel spin (from base) ---
-	integrate_wheel_spin(0, front_out.force_x,
-			m_throttle * m_max_engine_torque * 0.5f,
-			m_brake_input * m_max_brake_torque * 0.7f, dt, 2.0f);
-	integrate_wheel_spin(1, rear_out.force_x,
-			m_throttle * m_max_engine_torque * 0.5f,
-			m_brake_input * m_max_brake_torque * 0.3f, dt, 2.0f);
+	integrate_wheel_spin(0, front_out.force_x, front_drive, brake_front, dt, 2.0f);
+	integrate_wheel_spin(1, rear_out.force_x, rear_drive, brake_rear, dt, 2.0f);
+
+	// --- 13. Low-speed snap (the last word on velocity) ---
+	// The snap in apply_resistance() fires BEFORE force integration, so tire
+	// forces from the same frame re-add velocity and the car oscillates
+	// forever. This snap fires AFTER integration — nothing overrides it.
+	//
+	// Condition: no meaningful throttle. Zero throttle = user isn't trying
+	// to move. If they're at 5% throttle trying to creep, they CAN — the
+	// 0.01 threshold respects that.
+	//
+	// Brake is NOT checked: at idle with brake held, the wheel is held by
+	// the static lock in integrate_wheel_spin, and this snap holds the body.
+	// Both work independently; both are needed.
+	if (m_throttle < 0.01f) {
+		const float h_speed = std::sqrt(m_velocity.x * m_velocity.x + m_velocity.z * m_velocity.z);
+		if (h_speed < 0.2f) {
+			m_velocity.x = 0.0f;
+			m_velocity.z = 0.0f;
+			m_omega[0] = 0.0f;
+			m_omega[1] = 0.0f;
+			m_yaw_rate = 0.0f;
+		}
+	}
 }
 	//
 // Tire selection

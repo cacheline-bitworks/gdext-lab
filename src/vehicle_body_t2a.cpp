@@ -48,6 +48,16 @@ float VehicleBodyT2a::get_heave_velocity() const { return m_heave_velocity; }
 float VehicleBodyT2a::get_pitch() const { return m_pitch; }
 float VehicleBodyT2a::get_pitch_rate() const { return m_pitch_rate; }
 
+void VehicleBodyT2a::reset() {
+	VehicleBody::reset();
+	m_yaw = 0.0f;
+	m_yaw_rate = 0.0f;
+	m_heave = 0.0f;
+	m_heave_velocity = 0.0f;
+	m_pitch = 0.0f;
+	m_pitch_rate = 0.0f;
+}
+
 float VehicleBodyT2a::get_front_compression() const {
 	return (-m_heave - m_pitch * m_cg_to_front) * 1000.0f;
 }
@@ -130,12 +140,25 @@ void VehicleBodyT2a::step(double p_delta) {
 	if (front_load < 0.0f) front_load = 0.0f;
 	if (rear_load < 0.0f) rear_load = 0.0f;
 
+    	// Compute once, use in both sites (tire input + wheel spin integrator).
+	// Drive split matches T2b/T2c semantics: 0 = AWD (50/50), 1 = RWD (0/100), 2 = FWD (100/0).
+	float drive_front_frac, drive_rear_frac;
+	switch (m_drive_layout) {
+		case 1: drive_front_frac = 0.0f; drive_rear_frac = 1.0f; break;  // RWD
+		case 2: drive_front_frac = 1.0f; drive_rear_frac = 0.0f; break;  // FWD
+		default: drive_front_frac = 0.5f; drive_rear_frac = 0.5f; break; // AWD
+	}
+	const float front_drive = m_throttle * m_max_engine_torque * drive_front_frac;
+	const float rear_drive  = m_throttle * m_max_engine_torque * drive_rear_frac;
+	const float brake_front = m_brake_input * m_max_brake_torque * m_brake_bias;
+	const float brake_rear  = m_brake_input * m_max_brake_torque * (1.0f - m_brake_bias);
+
 	// --- 6. Wheel inputs ---
 	WheelInput front_input;
 	front_input.steer_angle = steer_angle;
 	front_input.angular_velocity = m_omega[0];
-	front_input.torque = m_throttle * m_max_engine_torque * 0.5f;
-	front_input.brake_torque = m_brake_input * m_max_brake_torque * 0.7f;
+	front_input.torque = front_drive;
+	front_input.brake_torque = brake_front;
 	front_input.vertical_load = front_load;
 	front_input.friction_coefficient = m_base_friction;
 	front_input.wheel_radius = m_wheel_radius;
@@ -143,11 +166,11 @@ void VehicleBodyT2a::step(double p_delta) {
 	front_input.velocity_lateral = vz_body - m_yaw_rate * m_cg_to_front;
 	front_input.dt = dt;
 
-	WheelInput rear_input;
+    	WheelInput rear_input;
 	rear_input.steer_angle = 0.0f;
 	rear_input.angular_velocity = m_omega[1];
-	rear_input.torque = m_throttle * m_max_engine_torque * 0.5f;
-	rear_input.brake_torque = m_brake_input * m_max_brake_torque * 0.3f;
+	rear_input.torque = rear_drive;
+	rear_input.brake_torque = brake_rear;
 	rear_input.vertical_load = rear_load;
 	rear_input.friction_coefficient = m_base_friction;
 	rear_input.wheel_radius = m_wheel_radius;
@@ -158,6 +181,12 @@ void VehicleBodyT2a::step(double p_delta) {
 	// --- 7. Tires ---
 	const WheelOutput front_out = m_front_tire->step(front_input);
 	const WheelOutput rear_out = m_rear_tire->step(rear_input);
+
+	// Populate per-wheel telemetry. Slots 2 and 3 are unused in the bicycle
+	// model (corner_count = 2) and stay default-zeroed; consumers reading
+	// get_wheel_slip_ratio(2/3) on a T2a car correctly get 0.
+	m_wheel_outputs[0] = front_out;
+	m_wheel_outputs[1] = rear_out;
 
 	// --- 8. Sum forces ---
 	// Front wheel is steered: rotate its local force into body frame.
@@ -188,9 +217,7 @@ void VehicleBodyT2a::step(double p_delta) {
 
 	// --- 12. Yaw ---
 	const float yaw_inertia = m_yaw_inertia;
-	const float linear_speed = m_velocity.length();
-	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);
-    const float yaw_damping = -m_yaw_rate * 30.0f;	
+	const float yaw_damping = -m_yaw_rate * 30.0f;
 	const float yaw_accel = (mz_body + yaw_damping) / yaw_inertia;
 	m_yaw_rate += yaw_accel * dt;
 	m_yaw += m_yaw_rate * dt;
@@ -219,13 +246,9 @@ void VehicleBodyT2a::step(double p_delta) {
 	m_position.x += m_velocity.x * dt;
 	m_position.z += m_velocity.z * dt;
 
-	// --- 16. Wheel spin (base) ---
-	integrate_wheel_spin(0, front_out.force_x,
-			m_throttle * m_max_engine_torque * 0.5f,
-			m_brake_input * m_max_brake_torque * 0.7f, dt, 2.0f);
-	integrate_wheel_spin(1, rear_out.force_x,
-			m_throttle * m_max_engine_torque * 0.5f,
-			m_brake_input * m_max_brake_torque * 0.3f, dt, 2.0f);
+    	// --- 16. Wheel spin (base) ---
+	integrate_wheel_spin(0, front_out.force_x, front_drive, brake_front, dt, 2.0f);
+	integrate_wheel_spin(1, rear_out.force_x, rear_drive, brake_rear, dt, 2.0f);
 }
 // 
 // Tire selection

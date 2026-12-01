@@ -67,16 +67,21 @@ static float relax_toward(float current, float target, float p_speed,
 	if (p_dt <= 0.0f) {
 		return current;
 	}
-// Snap below 2 m/s. Rationale:
+// Snap below LOW_SPEED_SNAP. Rationale:
 //   - SLIP_EPSILON (0.5 m/s) prevents div-by-zero in the slip ratio, but
-//     between 0.5 and 2 m/s the target slip is still very noisy because the
-//     denominator is tiny.
-//   - At these speeds the relaxation filter's time constant τ = σ/vx is
-//     longer than a typical stop, so lagging state produces "phantom force"
-//     long after the car has settled.
-//   - 2 m/s is a conservative headroom over SLIP_EPSILON; below this we
-//     prefer V2-equivalent instant response.
-constexpr float LOW_SPEED_SNAP = 0.5f;
+//     near it the target slip is noisy because the denominator is tiny.
+//   - At low speeds the relaxation filter's time constant τ = σ/vx is
+//     long, so lagging state produces "phantom force" long after the car
+//     has settled.
+//   - Below the snap threshold we prefer V2-equivalent instant response.
+//
+
+// Revert path: change 2.0f back to 0.5f to restore the previous low-speed
+// tire response. Test drift entry from ~5-10 km/h — if the car feels too
+// snappy (as if the tire is instantly at full grip during a low-speed
+// transition), revert to 0.5. If it feels mushy or "laggy" at low speed,
+// 2.0 is correct.
+constexpr float LOW_SPEED_SNAP = 2.0f;
 	if (p_speed < LOW_SPEED_SNAP) {
 		return target;
 	}
@@ -85,7 +90,7 @@ constexpr float LOW_SPEED_SNAP = 0.5f;
 	return current + factor * (target - current);
 }
 
-    float TireModelV3::filter_slip_ratio(float p_target, const WheelInput &p_input) const {
+    float TireModelV3::filter_slip_ratio(float p_target, const WheelInput &p_input) {
 	// Slip RATIO relaxation rate scales with |vx| (longitudinal rolling
 	// speed). The wheel only "unwinds" its longitudinal carcass
 	// deformation as it rolls forward. At vx≈0 there is no rolling, so
@@ -98,7 +103,7 @@ constexpr float LOW_SPEED_SNAP = 0.5f;
 	return m_relaxed_slip_ratio;
 }
 
-float TireModelV3::filter_slip_angle(float p_target, const WheelInput &p_input) const {
+float TireModelV3::filter_slip_angle(float p_target, const WheelInput &p_input) {
 	// Slip ANGLE relaxation rate scales with TOTAL contact-patch speed.
 	// The lateral carcass deformation unwinds as the contact patch
 	// travels through the contact zone — and the patch moves at the

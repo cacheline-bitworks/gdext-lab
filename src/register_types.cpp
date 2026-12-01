@@ -19,7 +19,12 @@
 #include "vehicle_body_t3.h"
 #include "tire_model_v3.h"
 #include "tire_model_v4.h"
-
+#include "drivetrain_base.h"
+#include "drivetrain_simple.h"
+#include "drivetrain_mid.h"
+#include "engine_base.h"
+#include "engine_simple.h"
+#include "engine_phenomenological.h"
 using namespace godot;
 
 void initialize_gdextension_types(ModuleInitializationLevel p_level)
@@ -42,6 +47,13 @@ void initialize_gdextension_types(ModuleInitializationLevel p_level)
 	//GDREGISTER_CLASS(FrameData);// GDREGISTER_CLASS(FrameData);  // excluded from C# bindgen — benchmark class, not needed by frontend
 	GDREGISTER_CLASS(TireModelV3);
 	GDREGISTER_CLASS(TireModelV4);
+	GDREGISTER_ABSTRACT_CLASS(EngineBase);
+	GDREGISTER_CLASS(EnginePhenomenological);
+	GDREGISTER_CLASS(EngineSimple); //must be before drivetrain
+	GDREGISTER_ABSTRACT_CLASS(DrivetrainBase);
+	GDREGISTER_CLASS(DrivetrainSimple);
+	GDREGISTER_CLASS(DrivetrainMid);
+	
 }
 
 void uninitialize_gdextension_types(ModuleInitializationLevel p_level) {

@@ -456,18 +456,28 @@ size = Vector2(10, 1000)
 
 [node name="main" type="Node3D"]
 script = ExtResource("1_lquwl")
-F1Mass = 700.0
-F1AeroBalance = 0.2
-F1DownforceCoefficient = 3.0
+F1Mass = 2000.0
+F1Friction = 9.0
+F1AeroBalance = 0.1
+F1DownforceCoefficient = 5.0
+F1DragCoefficient = 0.4
+F1FrontalArea = 2.0
 F1InitialTireTemp = 30.0
 F1CamberFront = -0.1
 F1CamberRear = -0.1
 F1ToeFront = -0.05
 F1AckermannFactor = 0.9
-F1DriveLayout = 1
+F1ArbFront = 100000.0
+F1ArbRear = 100000.0
+UseAdvancedDrivetrain = true
+UsePhenomenologicalEngine = true
+ShiftMode = 1
+UpShiftRPM = 7000.0
+ThrottleRampRate = 7.0
+BrakeRampRate = 9.0
 
 [node name="Track" parent="." instance=ExtResource("2_1bvp3")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 7.21)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 7.21)
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.329147, 0.944279, 0, -0.944279, 0.329147, 0, 1.35174, 0)
@@ -476,11 +486,13 @@ transform = Transform3D(1, 0, 0, 0, 0.329147, 0.944279, 0, -0.944279, 0.329147, 
 environment = SubResource("Environment_5vw27")
 
 [node name="Camera3D" type="Camera3D" parent="." node_paths=PackedStringArray("Director")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 21.6329, 66.3358)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.14478, 3.1621, 47.9991)
 script = ExtResource("5_kek77")
-Mode = 1
-Director = NodePath("../TracksideT1")
-CockpitForward = -0.1
+Director = NodePath("../CameraDirector")
+MaxFov = 80.0
+OrbitRadius = 5.0
+OrbitHeight = 2.0
+CockpitForward = 0.0
 
 [node name="SimulationScheduler" type="SimulationScheduler" parent="."]
 
@@ -526,12 +538,13 @@ mesh = SubResource("SphereMesh_1bvp3")
 surface_material_override/0 = SubResource("StandardMaterial3D_lquwl")
 
 [node name="CarVisual" type="Node3D" parent="."]
-transform = Transform3D(-4.37114e-08, 0, 1, 0, 1, 0, -1, 0, -4.37114e-08, -5.09671, 10.5884, 1.78818)
+transform = Transform3D(-4.37114e-08, 0, 1, 0, 1, 0, -1, 0, -4.37114e-08, -5.09671, 10.8106, 1.78818)
 script = ExtResource("4_1bvp3")
-TrackWidth = 1.5
+TrackWidth = 1.6
 RideHeight = 0.3
-WheelRadius = 0.3
-SuspensionTravel = 0.5
+WheelRadius = 0.28
+SuspensionTravel = 0.7
+CgOffsetX = 0.34
 
 [node name="F1_Model" type="MeshInstance3D" parent="CarVisual"]
 physics_interpolation_mode = 1
@@ -580,13 +593,25 @@ offset_right = 40.0
 offset_bottom = 23.0
 
 [node name="StaticBody3D" type="StaticBody3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.1852, 0, -333.199)
+transform = Transform3D(0.999481, 0, -0.0322132, 0, 1, 0, 0.0322132, 0, 0.999481, 29.7669, 0, -863.808)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="StaticBody3D"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.33067, 0, -474.778)
 shape = SubResource("BoxShape3D_vivmo")
 
 [node name="MeshInstance3D" type="MeshInstance3D" parent="StaticBody3D"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.33067, 0, -474.778)
+mesh = SubResource("PlaneMesh_vivmo")
+skeleton = NodePath("../CollisionShape3D")
+
+[node name="StaticBody3D2" type="StaticBody3D" parent="."]
+transform = Transform3D(0.999283, 0, -0.0378646, 0, 1, 0, 0.0378646, 0, 0.999283, -0.995533, 0, -51.9585)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="StaticBody3D2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.33067, 0, -474.778)
+shape = SubResource("BoxShape3D_vivmo")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="StaticBody3D2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.33067, 0, -474.778)
 mesh = SubResource("PlaneMesh_vivmo")
 skeleton = NodePath("../CollisionShape3D")
@@ -603,7 +628,7 @@ transform = Transform3D(-0.972949, -0.138589, 0.184833, -0.0628283, 0.928654, 0.
 script = ExtResource("16_2cqfq")
 
 [node name="TracksideMain" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 9.37811, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 30.662, 7.91036, 0)
 script = ExtResource("16_2cqfq")
 
 [node name="TracksideT4" type="Camera3D" parent="."]

@@ -14,16 +14,13 @@ public partial class CarVisual : Node3D
     [Export] public float SuspensionTravel = 0.3f;
     [Export] public float CgOffsetX = 0.0f;
 
-    // Editor-only preview. Does NOT affect physics. Drag these in the Inspector
-    // while the editor is open and the wheels in the viewport update live.
-    // Matches F1CamberFront/F1ToeFront sign convention: negative camber = inward.
     [ExportGroup("Editor Preview (visual only)")]
     [Export] public bool  ShowPreview          = true;
-    [Export] public float PreviewCamberFront   = -0.0262f;  // -1.5°
-    [Export] public float PreviewCamberRear    = -0.0175f;  // -1.0°
-    [Export] public float PreviewToeFront      =  0.0087f;  // +0.5° toe-in
+    [Export] public float PreviewCamberFront   = -0.0262f;
+    [Export] public float PreviewCamberRear    = -0.0175f;
+    [Export] public float PreviewToeFront      =  0.0087f;
     [Export] public float PreviewToeRear       =  0.0f;
-    [Export] public float PreviewSteer         =  0.0f;     // yaw both fronts (for eye check)
+    [Export] public float PreviewSteer         =  0.0f;
 
     private Vector3 _baseFL, _baseFR, _baseRL, _baseRR;
     private Node3D[] _wheelPivots = new Node3D[4];
@@ -40,15 +37,16 @@ public partial class CarVisual : Node3D
         if (Engine.IsEditorHint()) CalculateHardpoints();
     }
 
-    // Idempotent. Safe to call every frame. Handles:
-    //  - Fresh instance (creates nodes)
-    //  - Hot-reload: new C# object, old Godot nodes still in tree -> adopt by name
-    //  - Partial state (e.g. wheels exist, debug mesh lost) -> fill in the gap
     private void EnsureVisuals()
     {
         if (_wheelPivots[0] != null && _wheelCambers[0] != null && _debugMeshInstance != null)
             return;
         CreateWheelVisuals();
+        // Recompute after creating pivots. If SetTarget ran before _Ready,
+        // _base* were already calculated but the pivot nodes didn't exist
+        // and their positions were skipped. This guarantees the pivots
+        // land on the correct corners regardless of Ready order.
+        CalculateHardpoints();
         CreateDebugMesh();
     }
 
@@ -71,8 +69,6 @@ public partial class CarVisual : Node3D
         if (_wheelPivots[0] != null) return;
         for (int i = 0; i < 4; i++)
         {
-            // Get-or-create by name so hot-reload adopts old nodes instead of
-            // stacking duplicates.
             _wheelPivots[i] = GetOrCreateNode3D(this, $"Pivot{i}");
             _wheelCambers[i] = GetOrCreateNode3D(_wheelPivots[i], $"Camber{i}");
             _wheelSpins[i]   = GetOrCreateNode3D(_wheelCambers[i], $"Spin{i}");
@@ -105,7 +101,6 @@ public partial class CarVisual : Node3D
     {
         if (_debugMeshInstance != null && GodotObject.IsInstanceValid(_debugMeshInstance)) return;
 
-        // Adopt existing debug mesh from a prior C# instance (hot-reload).
         var existing = GetNodeOrNull<MeshInstance3D>("DebugMesh");
         if (existing != null && existing.Mesh is ImmediateMesh existingMesh) {
             _debugMeshInstance = existing;
@@ -145,8 +140,6 @@ public partial class CarVisual : Node3D
 
     public override void _Process(double delta)
     {
-        // Hot-reload safety net: guarantees arrays are populated even if _Ready
-        // hasn't fired on this C# instance yet.
         EnsureVisuals();
         if (_wheelPivots[0] == null || _wheelCambers[0] == null) return;
 
@@ -157,11 +150,12 @@ public partial class CarVisual : Node3D
             return;
         }
 
-        if (_car == null) return;
+        if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
 
-        GlobalPosition = _car.GetPosition();
+        var pos = _car.GetPosition();
+        if (pos.IsFinite()) GlobalPosition = pos;
+        else return;
 
-        // Orientation preserved verbatim: T2c/T3 use full quaternion, T1/T2a/T2b use yaw.
         if (_car.HasMethod("get_orientation")) {
             GlobalBasis = new Basis((Quaternion)_car.Call("get_orientation"));
         } else if (_car.HasMethod("get_yaw")) {
@@ -180,8 +174,6 @@ public partial class CarVisual : Node3D
             _wheelPivots[3].Position = new Vector3(_baseRR.X, _baseRR.Y + cRR, _baseRR.Z);
         }
 
-        // Steering + rear toe — all four corners. Rear corners return 0 on
-        // tiers without rear steering (T1/T2a/T2b/T2c) and rear toe angle on T3.
         if (_car.HasMethod("get_steer_angle_for_corner")) {
             float sFL = (float)_car.Call("get_steer_angle_for_corner", 0);
             float sFR = (float)_car.Call("get_steer_angle_for_corner", 1);
@@ -194,9 +186,6 @@ public partial class CarVisual : Node3D
             _wheelPivots[3].Rotation = new Vector3(0, -sRR, 0);
         }
 
-        // Camber tilt — only T3 overrides corner_camber_angle() to return nonzero.
-        // On other tiers, get_camber_angle_for_corner doesn't exist, so wheels
-        // stay upright (correct). Requires the C++ getter added in Step 1.
         if (_car.HasMethod("get_camber_angle_for_corner")) {
             for (int i = 0; i < 4; i++) {
                 float camber = (float)_car.Call("get_camber_angle_for_corner", i);
@@ -209,7 +198,6 @@ public partial class CarVisual : Node3D
             for (int i = 0; i < 4; i++) {
                 float omega = (float)_car.Call("get_wheel_omega", i);
                 if (Mathf.Abs(omega) > 0.1f)
-                    
                     _wheelSpins[i].RotateZ(-omega * dt);
             }
         }
@@ -217,28 +205,20 @@ public partial class CarVisual : Node3D
         DrawDebugRectangle();
     }
 
-    // Editor-only: drives the wheel transforms from the Preview* exports so the
-    // viewport updates as you drag the sliders. Sign conventions match the
-    // runtime blocks above so what you preview is what you get at runtime.
     private void ApplyEditorPreview()
     {
         if (!ShowPreview) return;
         if (_wheelPivots[0] == null || _wheelCambers[0] == null) return;
 
-        // Yaw. PreviewSteer yaws both fronts the same direction (like real steering).
-        // PreviewToeFront is split symmetrically: -toe on left, +toe on right, so
-        // positive toe = toe-in. Rear toe uses the same split (rear wheels don't steer).
-        _wheelPivots[0].Rotation = new Vector3(0, -PreviewSteer - PreviewToeFront, 0); // FL
-        _wheelPivots[1].Rotation = new Vector3(0, -PreviewSteer + PreviewToeFront, 0); // FR
-        _wheelPivots[2].Rotation = new Vector3(0, -PreviewToeRear, 0);                  // RL
-        _wheelPivots[3].Rotation = new Vector3(0, +PreviewToeRear, 0);                  // RR
+        _wheelPivots[0].Rotation = new Vector3(0, -PreviewSteer - PreviewToeFront, 0);
+        _wheelPivots[1].Rotation = new Vector3(0, -PreviewSteer + PreviewToeFront, 0);
+        _wheelPivots[2].Rotation = new Vector3(0, -PreviewToeRear, 0);
+        _wheelPivots[3].Rotation = new Vector3(0, +PreviewToeRear, 0);
 
-        // Camber. Negative PreviewCamberFront = inward. Left needs +X rotation for
-        // inward, right needs -X rotation. Same convention as the physics getter.
-        _wheelCambers[0].Rotation = new Vector3(-PreviewCamberFront, 0, 0); // FL
-        _wheelCambers[1].Rotation = new Vector3(+PreviewCamberFront, 0, 0); // FR
-        _wheelCambers[2].Rotation = new Vector3(-PreviewCamberRear, 0, 0);  // RL
-        _wheelCambers[3].Rotation = new Vector3(+PreviewCamberRear, 0, 0);  // RR
+        _wheelCambers[0].Rotation = new Vector3(-PreviewCamberFront, 0, 0);
+        _wheelCambers[1].Rotation = new Vector3(+PreviewCamberFront, 0, 0);
+        _wheelCambers[2].Rotation = new Vector3(-PreviewCamberRear, 0, 0);
+        _wheelCambers[3].Rotation = new Vector3(+PreviewCamberRear, 0, 0);
     }
 
     private void DrawDebugRectangle()

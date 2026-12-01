@@ -89,9 +89,11 @@ float TireModelV2::effective_mu(float p_load, float p_friction) const {
 // Longitudinal force (with load sensitivity + falloff)
 // 
 float TireModelV2::compute_force_x(float p_slip_ratio, float p_vertical_load, float p_friction) const {
+	// Negative Fz flips the sign of D. See TireModelV1::compute_force_x.
+	const float Fz = p_vertical_load > 0.0f ? p_vertical_load : 0.0f;
 	// V2 change: use effective mu instead of raw friction
-	const float mu_eff = effective_mu(p_vertical_load, p_friction);
-	const float D = mu_eff * p_vertical_load;
+	const float mu_eff = effective_mu(Fz, p_friction);
+	const float D = mu_eff * Fz;
 
 	const float B = m_long_stiffness;
 	const float C = m_long_shape;
@@ -115,8 +117,10 @@ float TireModelV2::compute_force_x(float p_slip_ratio, float p_vertical_load, fl
 // Lateral force (with load sensitivity + falloff)
 // 
 float TireModelV2::compute_force_y(float p_slip_angle, float p_vertical_load, float p_friction) const {
-	const float mu_eff = effective_mu(p_vertical_load, p_friction);
-	const float D = mu_eff * p_vertical_load;
+	// Negative Fz flips the sign of D. See TireModelV1::compute_force_y.
+	const float Fz = p_vertical_load > 0.0f ? p_vertical_load : 0.0f;
+	const float mu_eff = effective_mu(Fz, p_friction);
+	const float D = mu_eff * Fz;
 
 	const float B = m_lat_stiffness;
 	const float C = m_lat_shape;
@@ -141,6 +145,23 @@ float TireModelV2::compute_force_y(float p_slip_angle, float p_vertical_load, fl
 // 
 WheelOutput TireModelV2::step(const WheelInput &p_input) {
 	WheelOutput output;
+
+	// NaN guard. Protects V2, V3 (inherits this step), and the tire-force
+	// path of V4 (which calls V3::step = this). Without this, V3's
+	// relaxation state m_relaxed_slip_* becomes NaN and is permanently
+	// stuck — the first-order lag cannot mathematically recover from NaN.
+	// Includes dt because V3's filter hooks divide by it.
+	if (std::isnan(p_input.angular_velocity) ||
+			std::isnan(p_input.vertical_load) ||
+			std::isnan(p_input.friction_coefficient) ||
+			std::isnan(p_input.wheel_radius) ||
+			std::isnan(p_input.velocity_longitudinal) ||
+			std::isnan(p_input.velocity_lateral) ||
+			std::isnan(p_input.steer_angle) ||
+			std::isnan(p_input.camber_angle) ||
+			std::isnan(p_input.dt)) {
+		return output;
+	}
 
 	// 1. Slip ratio
 	const float vx = p_input.velocity_longitudinal;
@@ -197,9 +218,15 @@ WheelOutput TireModelV2::step(const WheelInput &p_input) {
 	//
 	//      (Fx^2 + Fy^2) <= (mu*Fz)^2
 	//
-	const float mu_eff = effective_mu(p_input.vertical_load, p_input.friction_coefficient);
-    const float f_peak_x = mu_eff * p_input.vertical_load;                       // longitudinal ceiling
-    const float f_peak_y = mu_eff * p_input.vertical_load * camber_grip;         // camber raises lateral peak
+	// Use the same Fz clamp as the force functions. Without this, the
+	// ellipse peak uses negative Fz and the constraint becomes: (Fx/neg)^2
+	// + (Fy/neg)^2 <= 1, which is degenerate for negative mu*Fz — the
+	// branch below (f_peak_x > 1.0f) skips the clamp entirely and forces
+	// flow through unconstrained.
+	const float Fz_clamped = p_input.vertical_load > 0.0f ? p_input.vertical_load : 0.0f;
+	const float mu_eff = effective_mu(Fz_clamped, p_input.friction_coefficient);
+    const float f_peak_x = mu_eff * Fz_clamped;                                  // longitudinal ceiling
+    const float f_peak_y = mu_eff * Fz_clamped * camber_grip;                    // camber raises lateral peak
 
     if (f_peak_x > 1.0f) {
     // Per-axis ellipse: (fx/fx_peak)^2 + (fy/fy_peak)^2 <= 1.

@@ -48,7 +48,15 @@ void TireModelV1::_bind_methods() {
 // near the natural peak slip value, and falls off beyond it.
 // 
 float TireModelV1::compute_force_y(float p_slip_angle, float p_vertical_load, float p_friction) const {
-	const float D = p_friction * p_vertical_load;
+	// Clamp negative vertical load to zero. Physically a wheel lifts off
+	// the ground (Fz -> 0), it doesn't pull. A negative Fz flips the sign
+	// of D = mu*Fz, producing force in the opposite direction — an
+	// unloaded wheel suddenly generates driving force. This can happen
+	// with raycast suspension at the exact moment a wheel loses contact
+	// (jitter pushes the reported distance past wheel radius). Clamping
+	// here is the single point of protection regardless of caller.
+	const float Fz = p_vertical_load > 0.0f ? p_vertical_load : 0.0f;
+	const float D = p_friction * Fz;
 	const float B = m_lat_stiffness;
 	const float C = m_lat_shape;
 	const float E = m_lat_curvature;
@@ -71,7 +79,9 @@ float TireModelV1::compute_force_y(float p_slip_angle, float p_vertical_load, fl
 }
 
 float TireModelV1::compute_force_x(float p_slip_ratio, float p_vertical_load, float p_friction) const {
-	const float D = p_friction * p_vertical_load;
+	// Negative Fz flips the sign of D — see the note in compute_force_y.
+	const float Fz = p_vertical_load > 0.0f ? p_vertical_load : 0.0f;
+	const float D = p_friction * Fz;
 	const float B = m_long_stiffness;
 	const float C = m_long_shape;
 	const float E = m_long_curvature;
@@ -96,6 +106,22 @@ float TireModelV1::compute_force_x(float p_slip_ratio, float p_vertical_load, fl
 // 
 WheelOutput TireModelV1::step(const WheelInput &p_input) {
 	WheelOutput output;
+
+	// NaN guard. A NaN in any input propagates to slip, then to force,
+	// then through the vehicle integrator into velocity/position and
+	// poisons the whole simulation — no recovery path exists once
+	// m_position has NaN. Return zero output for this step (no force)
+	// rather than NaN. The next step with valid inputs produces correct
+	// force normally.
+	if (std::isnan(p_input.angular_velocity) ||
+			std::isnan(p_input.vertical_load) ||
+			std::isnan(p_input.friction_coefficient) ||
+			std::isnan(p_input.wheel_radius) ||
+			std::isnan(p_input.velocity_longitudinal) ||
+			std::isnan(p_input.velocity_lateral) ||
+			std::isnan(p_input.steer_angle)) {
+		return output;
+	}
 
 		// 1. Slip ratio (longitudinal)
 	//    kappa = (omega * R - vx) / max(|vx|, epsilon)

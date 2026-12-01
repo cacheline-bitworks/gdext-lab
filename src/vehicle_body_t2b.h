@@ -12,9 +12,9 @@ using namespace godot;
 // CornerConfig - per-corner suspension parameters
 // 
 struct CornerConfig {
-	float spring_rate = 65000.0f;
-	float damper_bump = 4200.0f;
-	float damper_rebound = 8500.0f;
+	float spring_rate = 55000.0f;
+	float damper_bump = 4000.0f;
+	float damper_rebound = 9500.0f;
 };
 
 // 
@@ -56,6 +56,10 @@ public:
 	float get_yaw_rate() const;
 	float get_speed() const;
 	Vector3 get_velocity() const;
+	float get_heave() const;
+	float get_heave_velocity() const;
+	float get_pitch() const;
+	float get_pitch_rate() const;
 	float get_roll() const;
 	float get_roll_rate() const;
 
@@ -65,6 +69,7 @@ public:
 	int get_corner_count() const override { return 4; }
 	void set_corner_tire(int p_index, const Ref<TireModel> &p_tire) override;
 	Ref<TireModel> get_corner_tire(int p_index) const override;
+  	void step(double p_delta) override;
 
-	void step(double p_delta) override;
+	void reset() override;
 };

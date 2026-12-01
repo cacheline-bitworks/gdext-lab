@@ -38,16 +38,18 @@ void VehicleBodyT3::_bind_methods() {
 
 // Anti-roll bars
 void VehicleBodyT3::set_arb_front(float p_val) {
-    // Cap at 2× spring rate — anything above is physically meaningless
-    // and produces dangerous jacking forces at tiny compressions.
-    const float cap = m_front_left.spring_rate * 2.0f;
+    // Cap at 20% of spring rate — matches the runtime clamp in
+    // extra_corner_force. Previously this setter capped at 2× spring
+    // (140,000 for a 70,000 N/m spring), but the runtime clamped to
+    // 14,000 N, so setting arb above 14,000 silently did nothing.
+    const float cap = m_front_left.spring_rate * 0.2f;
     m_arb_front = Math::clamp(p_val, 0.0f, cap);
 }
 
 float VehicleBodyT3::get_arb_front() const { return m_arb_front; }
 
 void VehicleBodyT3::set_arb_rear(float p_val) {
-    const float cap = m_rear_left.spring_rate * 2.0f;
+    const float cap = m_rear_left.spring_rate * 0.2f;
     m_arb_rear = Math::clamp(p_val, 0.0f, cap);
 }
 

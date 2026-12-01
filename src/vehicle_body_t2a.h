@@ -74,5 +74,7 @@ public:
 	float get_front_load() const;
 	float get_rear_load() const;
 
-	void step(double p_delta) override;
+  	void step(double p_delta) override;
+
+	void reset() override;
 };

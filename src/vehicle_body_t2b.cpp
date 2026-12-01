@@ -32,6 +32,10 @@ void VehicleBodyT2b::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_yaw_rate"), &VehicleBodyT2b::get_yaw_rate);
 	ClassDB::bind_method(D_METHOD("get_speed"), &VehicleBodyT2b::get_speed);
 	ClassDB::bind_method(D_METHOD("get_velocity"), &VehicleBodyT2b::get_velocity);
+	ClassDB::bind_method(D_METHOD("get_heave"), &VehicleBodyT2b::get_heave);
+	ClassDB::bind_method(D_METHOD("get_heave_velocity"), &VehicleBodyT2b::get_heave_velocity);
+	ClassDB::bind_method(D_METHOD("get_pitch"), &VehicleBodyT2b::get_pitch);
+	ClassDB::bind_method(D_METHOD("get_pitch_rate"), &VehicleBodyT2b::get_pitch_rate);
 	ClassDB::bind_method(D_METHOD("get_roll"), &VehicleBodyT2b::get_roll);
 	ClassDB::bind_method(D_METHOD("get_roll_rate"), &VehicleBodyT2b::get_roll_rate);
 	ClassDB::bind_method(D_METHOD("get_corner_load", "index"), &VehicleBodyT2b::get_corner_load);
@@ -45,15 +49,31 @@ float VehicleBodyT2b::get_yaw() const { return m_yaw; }
 float VehicleBodyT2b::get_yaw_rate() const { return m_yaw_rate; }
 float VehicleBodyT2b::get_speed() const { return m_velocity.length(); }
 Vector3 VehicleBodyT2b::get_velocity() const { return m_velocity; }
+float VehicleBodyT2b::get_heave() const { return m_heave; }
+float VehicleBodyT2b::get_heave_velocity() const { return m_heave_velocity; }
+float VehicleBodyT2b::get_pitch() const { return m_pitch; }
+float VehicleBodyT2b::get_pitch_rate() const { return m_pitch_rate; }
 float VehicleBodyT2b::get_roll() const { return m_roll; }
 float VehicleBodyT2b::get_roll_rate() const { return m_roll_rate; }
+
+void VehicleBodyT2b::reset() {
+	VehicleBody::reset();
+	m_yaw = 0.0f;
+	m_yaw_rate = 0.0f;
+	m_heave = 0.0f;
+	m_heave_velocity = 0.0f;
+	m_pitch = 0.0f;
+	m_pitch_rate = 0.0f;
+	m_roll = 0.0f;
+	m_roll_rate = 0.0f;
+}
 
 float VehicleBodyT2b::get_corner_compression(int p_index) const {
 	if (p_index < 0 || p_index > 3) return 0.0f;
 	float x, z;
 	get_corner_position(p_index, m_cg_to_front, m_cg_to_rear, m_track_width, x, z);
 	const float compression = -m_heave - m_pitch * x + m_roll * z;
-	return compression * 1000.0f;
+	return compression;  // meters — matches T2c/T3 so CarVisual or whatever we'll have in future is consistent
 }
 
 float VehicleBodyT2b::get_corner_load(int p_index) const {
@@ -198,7 +218,9 @@ for (int i = 0; i < 4; i++) {
     in.velocity_lateral = vz_corner;
 
     const WheelOutput out = m_tires[i]->step(in);
+	
     tire_out[i] = out;
+    m_wheel_outputs[i] = out;
 
     const float cs = std::cos(corner_steer);
     const float ss = std::sin(corner_steer);

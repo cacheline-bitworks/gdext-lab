@@ -51,6 +51,21 @@ void TireModelV4::set_cooling_rate(float p_val) {
 }
 float TireModelV4::get_cooling_rate() const { return m_cooling_rate; }
 
+//
+// idle_step — thermal cooling only, no slip means no heating
+//
+// Called by tiers that have a rest regime (currently T2c) so a parked
+// hot tire cools toward ambient instead of freezing at its last
+// temperature. Matches the cooling term in step(), minus heating (zero
+// without slip) and minus the speed factor (no airflow at rest:
+// 1 + 0*0.1 = 1). Without this, T2c's rest regime leaves V4 thermal
+// state permanently stuck.
+//
+void TireModelV4::idle_step(float p_dt) {
+	if (!std::isfinite(p_dt) || p_dt <= 0.0f) return;
+	const float heat_lost = (m_temperature - m_ambient_temp) * m_cooling_rate * p_dt;
+	m_temperature = Math::clamp(m_temperature - heat_lost, 0.0f, 150.0f);
+}
 void TireModelV4::reset() {
 	TireModelV3::reset(); // Clear relaxation state
 	m_temperature = m_ambient_temp; // Tire cools down to ambient
@@ -92,6 +107,21 @@ float TireModelV4::effective_mu(float p_load, float p_friction) const {
 // Override step() to update temperature
 // 
 WheelOutput TireModelV4::step(const WheelInput &p_input) {
+    // NaN guard for thermal state. V2's step (which V3 inherits) already
+    // guards the force path, but the thermal update below reads p_input
+    // directly. A NaN velocity_lateral or dt writes NaN into
+    // m_temperature, which is integrated state — the cooling term cannot
+    // recover a NaN temperature (NaN - x = NaN), so the tire is
+    // permanently poisoned with NaN grip multiplier. Freeze thermal
+    // state and let V3's safe force path run instead.
+    if (std::isnan(p_input.velocity_longitudinal) ||
+            std::isnan(p_input.velocity_lateral) ||
+            std::isnan(p_input.angular_velocity) ||
+            std::isnan(p_input.wheel_radius) ||
+            std::isnan(p_input.dt)) {
+        return WheelOutput();
+    }
+
     WheelOutput output = TireModelV3::step(p_input);
 
     // Slip power = |F| * |slip_velocity|, summed over both axes.

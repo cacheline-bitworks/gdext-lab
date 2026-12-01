@@ -59,6 +59,13 @@ public:
 
 	virtual WheelOutput step(const WheelInput &p_input) = 0;
 
+	// Called when the vehicle is at rest and no force computation is
+	// needed, but stateful subclasses (V4 thermal, V3 relaxation) still
+	// need to advance their internal state. Default is no-op; stateless
+	// models (V1/V2) ignore this. V4 overrides to run thermal cooling.
+	virtual void idle_step(float p_dt) {
+		(void)p_dt;
+	}
 	
 	virtual void reset() {}
 };
