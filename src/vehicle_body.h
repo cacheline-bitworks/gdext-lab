@@ -84,7 +84,11 @@ protected:
 	// Base version updates m_yaw_inertia (scalar-yaw tiers).
 	// T2c overrides to also update m_inertia (full 6-DOF tensor).
 	virtual void update_derived_inertias() {
-		m_yaw_inertia = 0.15f * m_mass * m_wheel_base * m_wheel_base;
+		// Coefficient calibrated to reproduce the hand-tuned 3000 kg·m²
+		// at the reference config (800 kg, 2.6 m wheelbase). The tuned
+		// value is deliberately ~2.5x the physical sedan value (0.22) —
+		// game inertia is oversized for stability with the tire models.
+		m_yaw_inertia = 0.55f * m_mass * m_wheel_base * m_wheel_base;
 	}
 
 	// --- Wheels (order: FL, FR, RL, RR). T1/T2a use slots 0 and 1 only. ---

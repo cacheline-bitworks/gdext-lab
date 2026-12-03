@@ -4,6 +4,7 @@
 #include <godot_cpp/variant/vector3.hpp>
 #include <godot_cpp/classes/sphere_shape3d.hpp>
 #include <godot_cpp/classes/physics_shape_query_parameters3d.hpp>
+#include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
 
 
 #include "vehicle_body.h"
@@ -17,9 +18,9 @@ using namespace godot;
 // CornerConfigT2c - per-corner suspension parameters
 // 
 struct CornerConfigT2c {
-	float spring_rate = 50000.0f;
-	float damper_bump = 5000.0f;
-	float damper_rebound = 10000.0f;
+	float spring_rate = 20000.0f;
+	float damper_bump = 2000.0f;
+	float damper_rebound = 5000.0f;
 };
 
 // 
@@ -35,12 +36,43 @@ class VehicleBodyT2c : public VehicleBody {
 	Vector3 m_angular_velocity;
 	Quaternion m_orientation;
 
+	// Inertia tensor (kg·m²), diagonal. Auto-derived from mass and
+	// geometry by update_derived_inertias() — called from set_mass()
+	// and set_wheel_base() in the base class. The empirical formulas
+	// track real vehicles:
+	//   I_roll  ≈ 0.10 * m * (track² + h²)
+	//   I_pitch ≈ 0.20 * m * (h² + (wheelbase/2)²)
+	//   I_yaw   ≈ 0.15 * m * wheelbase²
+	// Defaults match an ~800 kg car with the default 2.6 m wheelbase.
 	Vector3 m_inertia = Vector3(400.0f, 3000.0f, 1800.0f);
 
 	// Inverse inertia is derived, not stored. Prevents desync between
 	// m_inertia and m_inv_inertia if one is ever changed at runtime.
 	inline Vector3 inverse_inertia() const {
 		return Vector3(1.0f / m_inertia.x, 1.0f / m_inertia.y, 1.0f / m_inertia.z);
+	}
+
+	// Recompute m_inertia from mass and geometry. BODY FRAME: X forward,
+	// Y up, Z right — so m_inertia = (roll=X, yaw=Y, pitch=Z). The tuned
+	// default (400, 3000, 1800) is the calibration target at the reference
+	// config (800 kg, 2.6 m wheelbase, 1.6 m track, mount y = -0.1):
+	//   roll  = 0.195 * m * (track² + h²)          → 400
+	//   yaw   = 0.555 * m * wheelbase²             → 3000
+	//   pitch = 1.32  * m * (h² + (wheelbase/2)²)  → 1800
+	// NOTE: an earlier version of this function had the yaw and pitch
+	// formulas swapped into the wrong slots and under-sized coefficients,
+	// which collapsed yaw inertia ~11x and made every vehicle unstable
+	// at any speed. The coefficients are intentionally calibrated to the
+	// hand-tuned constants, NOT to physical formulas — the game's tuned
+	// inertias are 2-3x physical for stability.
+	void update_derived_inertias() override {
+		const float h = -m_suspension_mounts[0].y; // CG height proxy
+		const float half_wb = m_wheel_base * 0.5f;
+		m_inertia = Vector3(
+			0.195f * m_mass * (m_track_width * m_track_width + h * h),
+			0.555f * m_mass * m_wheel_base * m_wheel_base,
+			1.32f  * m_mass * (h * h + half_wb * half_wb)
+		);
 	}
 
 	// Aerodynamics
@@ -81,9 +113,18 @@ protected:
 
 	Vector3 m_wheel_world_positions[4];
 
-    // -- CACHED SPHERE CAST DATA --
-	Ref<SphereShape3D> m_sphere_shape;
-	Ref<PhysicsShapeQueryParameters3D> m_cast_query;
+    // -- CACHED RAY QUERY DATA (replaces the old sphere cast_motion) --
+	Ref<PhysicsRayQueryParameters3D> m_ray_queries[4];
+
+	// -- SUSPENSION STATE (integrator states, not measurements) --
+	float m_comp_state[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	Vector3 m_smoothed_normal[4] = {
+		Vector3(0, 1, 0), Vector3(0, 1, 0), Vector3(0, 1, 0), Vector3(0, 1, 0)
+	};
+	float m_prev_susp_force[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	float m_landing_cap[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	bool m_airborne[4] = {true, true, true, true};
+	float m_prev_belly_dist = 1.0f;
 
 	// Stores the actual physics values for the frontend to read
 	float m_corner_loads[4] = {0.0f, 0.0f, 0.0f, 0.0f};

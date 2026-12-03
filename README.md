@@ -23,6 +23,7 @@ wrong the first time.
 | **V1** | Pacejka Magic Formula, peak + falloff | Arcade | Done |
 | **V2** | Load sensitivity + friction ellipse + camber thrust | Simcade | Done |
 | **V3** | Relaxation length + transient response | Proper sim | Done |
+| **V4** | Thermals | Enduarance, burmout + drift | Done |
 
 ### Vehicle bodies
 
@@ -34,12 +35,21 @@ wrong the first time.
 | **T2c** | Full 6-DOF rigid body, quaternion orientation, aero | 4 | Done |
 | **T3** | Anti-roll bars, Ackermann, toe, camber | 4 | Done |
 
+### Powertrain & Drivetrain
+
+| Component | Adds | Status |
+|---|---|---|
+| **EngineSimple** | Torque curve based on RPM and load | Done |
+| **DrivetrainSimple** | Direct wheel torque (no gearbox) | Done |
+| **DrivetrainMid** | 6-speed gearbox, clutch, final drive | Done |
+
 ### Simulation infrastructure
 
 | Component | Purpose | Status |
 |---|---|---|
 | **SimulationScheduler** | Priority-driven variable-rate entity stepping | Done |
-| **Adaptive scheduler** | Frame-time feedback, quality scaling | Planned |
+| **Adaptive scheduler** | Frame-time feedback, quality scaling | Done |
+| **C# Frontend** | Input handling, HUD, Auto/Manual shifting | Done |
 
 ### Documentation
 
@@ -58,7 +68,7 @@ wrong the first time.
 
 ## Requirements
 
-- **Godot** 4.4.x (Mono recommended if you want C# support)
+- **Godot** 4.4.x (.NET/Mono version required for the C# frontend)
 - **Python** 3.8+
 - **SCons** 4.5+ (`apt install scons` or `pip install scons`)
 - **C++17 compiler** — Clang 14+, GCC 11+, or MSVC 2022+
@@ -81,7 +91,7 @@ mkdir -p addons
 ln -s ../../addons/gdext_lab addons/gdext_lab
 cd ..
 
-# 4. Open the demo in Godot
+# 4. Open the demo in Godot (Mono version)
 godot --editor --path demo --rendering-driver opengl3
 
 ```
@@ -136,7 +146,7 @@ gdext-lab/
 │   └── gdext_lab.gdextension
 ├── demo/                   # Test Godot project
 │   ├── assets/             # Car models, textures (gitignored)
-│   └── *.gd, *.tscn        # Test scenes
+│   └── *.cs, *.tscn        # C# scripts and test scenes
 ├── doc_classes/            # Godot doctool XML output
 ├── docs/
 │   ├── gotchas.md          # Debugging traps and fixes
@@ -157,10 +167,11 @@ gdext-lab/
 coefficients from members. `VehicleBodyT2c` reads suspension parameters from
 its config.
 
-**3. Tiers are siblings, not a chain.** `TireModelV1` and `TireModelV2` share
-a common abstract base but neither inherits from the other. V2 inherits from
-V1 (delta-only), V3 inherits from V2. Any tire model plugs into any vehicle
-body. The scheduler steps whatever you give it.
+**3. Tiers are a mix of siblings and chains.** 
+- **Vehicles:** `T1`, `T2a`, `T2b`, and `T2c` are siblings (they inherit directly from `VehicleBody`). However, `T3` is an extension chain — it inherits directly from `T2c` to add racecar features (ARB, Ackermann). 
+- **Tires:** `V1` → `V2` → `V3` → `V4` is a strict chain. Each version inherits from the previous, adding exactly one new physical layer (Load sensitivity → Relaxation → Thermals). 
+
+This layered approach means you can plug any tire model into any vehicle body, but you can also read the chains in order to understand how a complex simulation is built one layer at a time.
 
 **4. Shared behavior lives in the base class.** `VehicleBody` owns mass,
 geometry, inputs, limits, wheel omegas, resistance, and wheel spin. Each tier
@@ -175,18 +186,21 @@ just what went right.
 
 - **Not a template** — templates tell you "put your code here." This tells you
   why each piece exists.
-- **Not production-ready** — the goal is understanding, not shipping.
-- **Not complete** — adaptive scheduler, simplified engine, sound, and
-  frontend are planned but not built.
+- **Not production-ready yet** — its mostly build to be learning friendly, not shipping.
+- **Not complete yet** — they're things like chassis collision and custom editor planned for last production ready version but not yet build.
 
 ---
 
-## Roadmap
+## Progression & Tags
 
-- **v0.1.0** — "It drives": V1 tires, T1 vehicle, scheduler — done
-- **v0.2.0** — "It feels like a car": V2 tires, T2a vehicle — done
-- **v0.3.0** — Full physics tier: V3 tires, T2b/T2c/T3 vehicles — done
-- **v0.4.0** — Adaptive scheduler, simplified engine, first C# frontend — planned
+The project is documented through a series of Git tags representing major
+milestones:
+
+| Tag | Milestone | Focus |
+|---|---|---|
+| `genesis` | Project start | The first working tire model (V1) and simple bicycle tier (T1). |
+| `full-tier` | Complete reference | 6-DOF chassis (T2c/T3), V3 tires, adaptive scheduler. |
+| `production-v1` | Stable release | Advanced Suspension V2, modular drivetrains, and stable substepping. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the current state.
 
@@ -209,3 +223,25 @@ This one does. It is a learning artifact as much as a working library. If
 you're building a racing game, a vehicle simulator, or just trying to
 understand how C++ extensions work in Godot, this is meant to save you the
 sessions it took to figure out.
+
+---
+
+<br>
+
+<p align="center">
+  <span style="font-size: 24px; color: #888;">⊙</span>
+</p>
+
+<p align="center">
+  <strong><span style="letter-spacing: 0.3em;">M O N A D</span></strong>
+</p>
+
+<p align="center">
+  <i>by Cacheline Bitworks.</i>
+</p>
+
+<p align="center">
+  <span style="font-size: 12px; color: #666;">Godot community.</span>
+</p>
+
+<br>

@@ -98,7 +98,17 @@ void VehicleBodyT2a::step(double p_delta) {
 	if (!m_front_tire.is_valid() || !m_rear_tire.is_valid()) {
 		return;
 	}
+     	// --- Drivetrain Step ---
+	std::array<float, 4> wheel_rpms = {
+		m_omega[0] * RPM_PER_RAD_S,
+		m_omega[0] * RPM_PER_RAD_S,
+		m_omega[1] * RPM_PER_RAD_S,
+		m_omega[1] * RPM_PER_RAD_S,
+	};
+	const DrivetrainResult dr = m_drivetrain->step(wheel_rpms, m_throttle, dt);
 
+	const float drivetrain_front_torque = dr.wheel_torque[0] + dr.wheel_torque[1];
+	const float drivetrain_rear_torque  = dr.wheel_torque[2] + dr.wheel_torque[3];
 	// --- 1. World velocity -> body frame ---
 	// Matches Godot's quaternion convention (T2c).
 	const float cy = std::cos(m_yaw);
@@ -140,16 +150,9 @@ void VehicleBodyT2a::step(double p_delta) {
 	if (front_load < 0.0f) front_load = 0.0f;
 	if (rear_load < 0.0f) rear_load = 0.0f;
 
-    	// Compute once, use in both sites (tire input + wheel spin integrator).
-	// Drive split matches T2b/T2c semantics: 0 = AWD (50/50), 1 = RWD (0/100), 2 = FWD (100/0).
-	float drive_front_frac, drive_rear_frac;
-	switch (m_drive_layout) {
-		case 1: drive_front_frac = 0.0f; drive_rear_frac = 1.0f; break;  // RWD
-		case 2: drive_front_frac = 1.0f; drive_rear_frac = 0.0f; break;  // FWD
-		default: drive_front_frac = 0.5f; drive_rear_frac = 0.5f; break; // AWD
-	}
-	const float front_drive = m_throttle * m_max_engine_torque * drive_front_frac;
-	const float rear_drive  = m_throttle * m_max_engine_torque * drive_rear_frac;
+	// Drive comes from the drivetrain
+	const float front_drive = drivetrain_front_torque;
+	const float rear_drive  = drivetrain_rear_torque;
 	const float brake_front = m_brake_input * m_max_brake_torque * m_brake_bias;
 	const float brake_rear  = m_brake_input * m_max_brake_torque * (1.0f - m_brake_bias);
 

@@ -7,7 +7,7 @@ class EnginePhenomenological : public EngineBase {
 
 private:
     // --- Configuration ---
-    float m_max_torque       = 900.0f;     // crank Nm at peak
+    float m_max_torque       = 300.0f;     // crank Nm at peak
     float m_idle_rpm         = 800.0f;
     float m_redline_rpm      = 8000.0f;
     float m_friction_base    = 15.0f;      // Nm — constant friction (bearings, accessories)
@@ -27,7 +27,7 @@ private:
     float m_max_turbo_rpm  = 150000.0f;  // shaft speed at wastegate
     float m_max_boost_bar  = 2.5f;       // boost above atmospheric at full spool
     float m_turbo_tau      = 1.0f;       // spool time constant (s)
-    float m_boost_gain     = 3.0f;       // boost → torque multiplier (0 = NA)  
+    float m_boost_gain     = 2.0f;       // boost → torque multiplier (0 = NA)  
     
 
     // --- Runtime state (persists across frames) ---

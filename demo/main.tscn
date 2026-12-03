@@ -456,8 +456,8 @@ size = Vector2(10, 1000)
 
 [node name="main" type="Node3D"]
 script = ExtResource("1_lquwl")
-F1Mass = 2000.0
-F1Friction = 9.0
+F1Mass = 800.0
+F1Friction = 7.0
 F1AeroBalance = 0.1
 F1DownforceCoefficient = 5.0
 F1DragCoefficient = 0.4
@@ -467,17 +467,18 @@ F1CamberFront = -0.1
 F1CamberRear = -0.1
 F1ToeFront = -0.05
 F1AckermannFactor = 0.9
-F1ArbFront = 100000.0
-F1ArbRear = 100000.0
+F1ArbFront = 10000.0
+F1ArbRear = 10000.0
+F1DriveLayout = 1
 UseAdvancedDrivetrain = true
 UsePhenomenologicalEngine = true
 ShiftMode = 1
 UpShiftRPM = 7000.0
-ThrottleRampRate = 7.0
+ThrottleRampRate = 2.0
 BrakeRampRate = 9.0
 
 [node name="Track" parent="." instance=ExtResource("2_1bvp3")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 7.21)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 7.21)
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.329147, 0.944279, 0, -0.944279, 0.329147, 0, 1.35174, 0)
@@ -541,9 +542,9 @@ surface_material_override/0 = SubResource("StandardMaterial3D_lquwl")
 transform = Transform3D(-4.37114e-08, 0, 1, 0, 1, 0, -1, 0, -4.37114e-08, -5.09671, 10.8106, 1.78818)
 script = ExtResource("4_1bvp3")
 TrackWidth = 1.6
-RideHeight = 0.3
+RideHeight = 0.0
 WheelRadius = 0.28
-SuspensionTravel = 0.7
+SuspensionTravel = 0.5
 CgOffsetX = 0.34
 
 [node name="F1_Model" type="MeshInstance3D" parent="CarVisual"]
@@ -593,7 +594,7 @@ offset_right = 40.0
 offset_bottom = 23.0
 
 [node name="StaticBody3D" type="StaticBody3D" parent="."]
-transform = Transform3D(0.999481, 0, -0.0322132, 0, 1, 0, 0.0322132, 0, 0.999481, 29.7669, 0, -863.808)
+transform = Transform3D(0.999481, 0, -0.0322132, 0, 1, 0, 0.0322132, 0, 0.999481, 29.7669, 0, -1167.91)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="StaticBody3D"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.33067, 0, -474.778)
@@ -605,7 +606,7 @@ mesh = SubResource("PlaneMesh_vivmo")
 skeleton = NodePath("../CollisionShape3D")
 
 [node name="StaticBody3D2" type="StaticBody3D" parent="."]
-transform = Transform3D(0.999283, 0, -0.0378646, 0, 1, 0, 0.0378646, 0, 0.999283, -0.995533, 0, -51.9585)
+transform = Transform3D(0.999283, 0, -0.0378646, 0, 1, 0, 0.0378646, 0, 0.999283, -0.995533, 0, -356.056)
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="StaticBody3D2"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.33067, 0, -474.778)
