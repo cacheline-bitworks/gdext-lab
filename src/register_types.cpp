@@ -25,6 +25,7 @@
 #include "engine_base.h"
 #include "engine_simple.h"
 #include "engine_phenomenological.h"
+#include "chassis_collider.h"
 using namespace godot;
 
 void initialize_gdextension_types(ModuleInitializationLevel p_level)
@@ -53,6 +54,7 @@ void initialize_gdextension_types(ModuleInitializationLevel p_level)
 	GDREGISTER_ABSTRACT_CLASS(DrivetrainBase);
 	GDREGISTER_CLASS(DrivetrainSimple);
 	GDREGISTER_CLASS(DrivetrainMid);
+	GDREGISTER_CLASS(ChassisCollider);
 	
 }
 

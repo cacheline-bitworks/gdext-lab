@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <godot_cpp/core/math.hpp>
+
 VehicleBody::VehicleBody() {
 	// Default drivetrain: AWD DrivetrainSimple with the legacy max torque.
 	// This preserves pre-swap behavior out of the box. Frontend can replace
@@ -13,7 +14,6 @@ VehicleBody::VehicleBody() {
 	default_dt->set_layout(m_drive_layout);  // 0 = AWD by default
 	m_drivetrain = default_dt;
 }
-
 
 void VehicleBody::_bind_methods() {
 
@@ -43,57 +43,76 @@ void VehicleBody::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "aero_balance"), "set_aero_balance", "get_aero_balance");
 
 	ClassDB::bind_method(D_METHOD("set_suspension_travel", "val"), &VehicleBody::set_suspension_travel);
-    ClassDB::bind_method(D_METHOD("get_suspension_travel"), &VehicleBody::get_suspension_travel);
-	
+	ClassDB::bind_method(D_METHOD("get_suspension_travel"), &VehicleBody::get_suspension_travel);
+
 	// Tire Management
 	//ClassDB::bind_method(D_METHOD("set_all_tires", "tire"), &VehicleBody::set_all_tires);
-	
+
 	// Tuning Variables
 	ClassDB::bind_method(D_METHOD("set_mass", "mass"), &VehicleBody::set_mass);
 	ClassDB::bind_method(D_METHOD("get_mass"), &VehicleBody::get_mass);
 
 	ClassDB::bind_method(D_METHOD("set_max_engine_torque", "torque"), &VehicleBody::set_max_engine_torque);
 	ClassDB::bind_method(D_METHOD("get_max_engine_torque"), &VehicleBody::get_max_engine_torque);
-	
+
 	ClassDB::bind_method(D_METHOD("set_cg_to_front", "cg"), &VehicleBody::set_cg_to_front);
 	ClassDB::bind_method(D_METHOD("get_cg_to_front"), &VehicleBody::get_cg_to_front);
-	
+
 	ClassDB::bind_method(D_METHOD("set_brake_bias", "bias"), &VehicleBody::set_brake_bias);
 	ClassDB::bind_method(D_METHOD("get_brake_bias"), &VehicleBody::get_brake_bias);
-	
+
 	ClassDB::bind_method(D_METHOD("set_drive_layout", "layout"), &VehicleBody::set_drive_layout);
 	ClassDB::bind_method(D_METHOD("get_drive_layout"), &VehicleBody::get_drive_layout);
-	
+
 	ClassDB::bind_method(D_METHOD("set_base_friction", "friction"), &VehicleBody::set_base_friction);
 	ClassDB::bind_method(D_METHOD("get_base_friction"), &VehicleBody::get_base_friction);
 
-   	ClassDB::bind_method(D_METHOD("set_wheel_base", "val"), &VehicleBody::set_wheel_base);
+	// ABS
+	ClassDB::bind_method(D_METHOD("set_abs_enabled", "enabled"), &VehicleBody::set_abs_enabled);
+	ClassDB::bind_method(D_METHOD("get_abs_enabled"), &VehicleBody::get_abs_enabled);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "abs_enabled"), "set_abs_enabled", "get_abs_enabled");
+
+	ClassDB::bind_method(D_METHOD("set_abs_slip_threshold", "val"), &VehicleBody::set_abs_slip_threshold);
+	ClassDB::bind_method(D_METHOD("get_abs_slip_threshold"), &VehicleBody::get_abs_slip_threshold);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "abs_slip_threshold"), "set_abs_slip_threshold", "get_abs_slip_threshold");
+
+	// TCS
+	ClassDB::bind_method(D_METHOD("set_tcs_enabled", "enabled"), &VehicleBody::set_tcs_enabled);
+	ClassDB::bind_method(D_METHOD("get_tcs_enabled"), &VehicleBody::get_tcs_enabled);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tcs_enabled"), "set_tcs_enabled", "get_tcs_enabled");
+
+	ClassDB::bind_method(D_METHOD("set_tcs_slip_threshold", "val"), &VehicleBody::set_tcs_slip_threshold);
+	ClassDB::bind_method(D_METHOD("get_tcs_slip_threshold"), &VehicleBody::get_tcs_slip_threshold);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tcs_slip_threshold"), "set_tcs_slip_threshold", "get_tcs_slip_threshold");
+
+	ClassDB::bind_method(D_METHOD("set_wheel_base", "val"), &VehicleBody::set_wheel_base);
 	ClassDB::bind_method(D_METHOD("get_wheel_base"), &VehicleBody::get_wheel_base);
 	ClassDB::bind_method(D_METHOD("set_track_width", "val"), &VehicleBody::set_track_width);
 	ClassDB::bind_method(D_METHOD("get_track_width"), &VehicleBody::get_track_width);
 	ClassDB::bind_method(D_METHOD("set_wheel_radius", "val"), &VehicleBody::set_wheel_radius);
 	ClassDB::bind_method(D_METHOD("get_wheel_radius"), &VehicleBody::get_wheel_radius);
-	//rid
+
+	// RIDs
 	ClassDB::bind_method(D_METHOD("set_space_rid", "rid"), &VehicleBody::set_space_rid);
 	ClassDB::bind_method(D_METHOD("get_space_rid"), &VehicleBody::get_space_rid);
 
-    ClassDB::bind_method(D_METHOD("set_chassis_rid", "rid"), &VehicleBody::set_chassis_rid);
+	ClassDB::bind_method(D_METHOD("set_chassis_rid", "rid"), &VehicleBody::set_chassis_rid);
 
+	// Wheel telemetry
 	ClassDB::bind_method(D_METHOD("get_wheel_slip_ratio", "index"), &VehicleBody::get_wheel_slip_ratio);
 	ClassDB::bind_method(D_METHOD("get_wheel_slip_angle", "index"), &VehicleBody::get_wheel_slip_angle);
 	ClassDB::bind_method(D_METHOD("get_wheel_omega", "index"), &VehicleBody::get_wheel_omega);
 
+	// Suspension mounts (synced from frontend)
 	ClassDB::bind_method(D_METHOD("set_suspension_mount", "index", "pos"), &VehicleBody::set_suspension_mount);
-    ClassDB::bind_method(D_METHOD("get_suspension_mount", "index"), &VehicleBody::get_suspension_mount);
-     
-	
+	ClassDB::bind_method(D_METHOD("get_suspension_mount", "index"), &VehicleBody::get_suspension_mount);
 
 	ClassDB::bind_method(D_METHOD("reset"), &VehicleBody::reset);
 }
 
-// 
+//
 // Drivetrain
-// 
+//
 void VehicleBody::set_drivetrain(const Ref<DrivetrainBase> &p_drivetrain) {
 	if (p_drivetrain.is_valid()) {
 		m_drivetrain = p_drivetrain;
@@ -120,9 +139,9 @@ int VehicleBody::get_engine_state() const {
 	return m_drivetrain.is_valid() ? m_drivetrain->get_engine_state() : 0;
 }
 
-// 
+//
 // Driver input accessors
-// 
+//
 void VehicleBody::set_throttle(float p_val) {
 	// NaN passes both ternary comparisons (NaN < x and NaN > x are both
 	// false), so the raw NaN would propagate. Reject it here — a NaN
@@ -143,9 +162,10 @@ void VehicleBody::set_steer(float p_val) {
 	m_steer_input = p_val < -1.0f ? -1.0f : (p_val > 1.0f ? 1.0f : p_val);
 }
 float VehicleBody::get_steer() const { return m_steer_input; }
-// 
+
+//
 // Reset to a clean stop.
-// 
+//
 void VehicleBody::reset() {
 	m_velocity = Vector3(0.0f, 0.0f, 0.0f);
 	for (int i = 0; i < 4; i++) {
@@ -172,11 +192,9 @@ void VehicleBody::reset() {
 	}
 }
 
-
-
-// 
+//
 // Resistance: rolling + aero drag + low-speed damping
-// 
+//
 void VehicleBody::apply_resistance(double p_dt) {
 	const float dt = (float)p_dt;
 
@@ -207,7 +225,7 @@ void VehicleBody::apply_resistance(double p_dt) {
 		}
 	}
 
-		// --- ANTI-CREEP FIX ---
+	// --- ANTI-CREEP --
 	// Check ONLY horizontal speed (X and Z). Ignore the Y-axis bouncing.
 	float horizontal_speed = Vector2(m_velocity.x, m_velocity.z).length();
 
@@ -241,9 +259,9 @@ void VehicleBody::apply_resistance(double p_dt) {
 	}
 }
 
-// 
+//
 // Wheel spin integration
-// 
+//
 void VehicleBody::integrate_wheel_spin(int p_index, float p_force_x,
 		float p_drive_torque, float p_brake_torque, double p_dt,
 		float p_wheel_multiplier) {
@@ -261,67 +279,65 @@ void VehicleBody::integrate_wheel_spin(int p_index, float p_force_x,
 	if (std::isnan(p_wheel_multiplier) || p_wheel_multiplier <= 0.0f) return;
 	const float dt = (float)p_dt;
 
-    const float reaction = -p_force_x * m_wheel_radius;
-    const float effective_inertia = p_wheel_multiplier * m_wheel_inertia;
+	const float reaction = -p_force_x * m_wheel_radius;
+	const float effective_inertia = p_wheel_multiplier * m_wheel_inertia;
 
- 
-    // represents two physical wheels).
-    // Smooth rolling resistance — magnitude ramps from 0 at rest to full
-    // at 0.5 rad/s (0.2 m/s wheel speed). No sign flip at ω=0, so the
-    // wheel can't chatter across the threshold and drift backward at rest.
-    const float omega_abs = std::fabs(m_omega[p_index]);
-    const float roll_mag = 40.0f * p_wheel_multiplier *
-                            (omega_abs < 0.5f ? omega_abs / 0.5f : 1.0f);
-    const float roll_torque = -std::copysign(roll_mag, m_omega[p_index]);
+	// represents two physical wheels).
+	// Smooth rolling resistance — magnitude ramps from 0 at rest to full
+	// at 0.5 rad/s (0.2 m/s wheel speed). No sign flip at ω=0, so the
+	// wheel can't chatter across the threshold and drift backward at rest.
+	const float omega_abs = std::fabs(m_omega[p_index]);
+	const float roll_mag = 40.0f * p_wheel_multiplier *
+							(omega_abs < 0.5f ? omega_abs / 0.5f : 1.0f);
+	const float roll_torque = -std::copysign(roll_mag, m_omega[p_index]);
 
-    // Static brake lock. When the wheel is at or below zero and the brake
-    // can overcome drive + tire reaction, the wheel stays locked. Without
-    // this, low-speed brake applications can spin the wheel up via tire
-    // reaction even while brake is held — the source of the "launch forward
-    // with brake" symptom. Only fires when omega is already non-positive,
-    // so it never interferes with driving (omega > 0) or throttle-only
-    // launches from standstill.
-    //
-    // Both-direction check (|net| <= brake). The original `net <= brake`
-    // comparison was asymmetric: it correctly held forward drive against
-    // brake, but wrongly held *backward* drive (reverse gear delivers
-    // negative drive torque) against brake, so reverse acceleration could
-    // never overcome brake torque. The abs form treats forward and reverse
-    // symmetrically.
-    if (p_brake_torque > 0.0f && m_omega[p_index] <= 0.0f) {
-        const float net_accel_torque = p_drive_torque + reaction;
-        if (std::fabs(net_accel_torque) <= p_brake_torque) {
-            m_omega[p_index] = 0.0f;
-            return;
-        }
-    }
+	// Static brake lock. When the wheel is at or below zero and the brake
+	// can overcome drive + tire reaction, the wheel stays locked. Without
+	// this, low-speed brake applications can spin the wheel up via tire
+	// reaction even while brake is held — the source of the "launch forward
+	// with brake" symptom. Only fires when omega is already non-positive,
+	// so it never interferes with driving (omega > 0) or throttle-only
+	// launches from standstill.
+	//
+	// Both-direction check (|net| <= brake). The original `net <= brake`
+	// comparison was asymmetric: it correctly held forward drive against
+	// brake, but wrongly held *backward* drive (reverse gear delivers
+	// negative drive torque) against brake, so reverse acceleration could
+	// never overcome brake torque. The abs form treats forward and reverse
+	// symmetrically.
+	if (p_brake_torque > 0.0f && m_omega[p_index] <= 0.0f) {
+		const float net_accel_torque = p_drive_torque + reaction;
+		if (std::fabs(net_accel_torque) <= p_brake_torque) {
+			m_omega[p_index] = 0.0f;
+			return;
+		}
+	}
 
+	const float alpha = (p_drive_torque - p_brake_torque + reaction + roll_torque) / effective_inertia;
+	m_omega[p_index] += alpha * dt;
 
-    const float alpha = (p_drive_torque - p_brake_torque + reaction + roll_torque) / effective_inertia;
-    m_omega[p_index] += alpha * dt;
-
-    // Symmetric omega clamp. The old `if < 0 -> 0` clamp made reverse
-    // physically impossible: the drivetrain can deliver negative drive
-    // torque (reverse gear), but the clamp zeroed omega every step, so
-    // the wheel never produced backward force and the car could only be
-    // pushed backward from outside. Low-speed stability is handled by
-    // the rolling-resistance ramp (roll_mag ∝ |omega| below 0.5 rad/s)
-    // and the per-tier post-snaps, not by forbidding negative spin.
-    // Symmetric omega clamp. 500 rad/s = 720 km/h at zero slip on a
-    // 0.4 m wheel — well above any realistic speed, but finite so a
-    // runaway drive cannot produce infinite omega. The earlier 200
-    // (=288 km/h zero-slip) was capping realistic top speeds once
-    // slip entered the falling side of the Pacejka curve (~201 km/h
-    // observed). If a specific vehicle needs a tighter cap, do it
-    // at the vehicle config level, not in the shared integrator.
-    constexpr float MAX_OMEGA = 500.0f;
-    if (m_omega[p_index] > MAX_OMEGA) m_omega[p_index] = MAX_OMEGA;
-    if (m_omega[p_index] < -MAX_OMEGA) m_omega[p_index] = -MAX_OMEGA;
+	// Symmetric omega clamp. The old genesis `if < 0 -> 0` clamp made reverse
+	// physically impossible: the drivetrain can deliver negative drive
+	// torque (reverse gear), but the clamp zeroed omega every step, so
+	// the wheel never produced backward force and the car could only be
+	// pushed backward from outside. Low-speed stability is handled by
+	// the rolling-resistance ramp (roll_mag ∝ |omega| below 0.5 rad/s)
+	// and the per-tier post-snaps, not by forbidding negative spin.
+	// Symmetric omega clamp. 500 rad/s = 720 km/h at zero slip on a
+	// 0.4 m wheel — well above any realistic speed, but finite so a
+	// runaway drive cannot produce infinite omega. The earlier 200
+	// (=288 km/h zero-slip) was capping realistic top speeds once
+	// slip entered the falling side of the Pacejka curve (~201 km/h
+	// observed). If a specific vehicle needs a tighter cap, do it
+	// at the vehicle config level, not in the shared integrator.
+	constexpr float MAX_OMEGA = 500.0f;
+	if (m_omega[p_index] > MAX_OMEGA) m_omega[p_index] = MAX_OMEGA;
+	if (m_omega[p_index] < -MAX_OMEGA) m_omega[p_index] = -MAX_OMEGA;
 }
 
-// 
+//
 // Tire selection defaults
-// 
+//
 void VehicleBody::set_corner_tire(int, const Ref<TireModel> &) {
 	ERR_PRINT("VehicleBody::set_corner_tire not overridden by subclass.");
 }
@@ -331,26 +347,9 @@ Ref<TireModel> VehicleBody::get_corner_tire(int) const {
 	return Ref<TireModel>();
 }
 
-//void VehicleBody::set_all_tires(const Ref<TireModel> &p_tire) {
-	// V3+ tires are stateful (relaxation length, V4 temperature). Passing
-	// the same Ref to all corners makes every tire write its state into
-	// the SAME variables — front tires share rear slip history, all four
-	// share one temperature. Silent, wrong, and hard to diagnose.
-	//
-	// Per-corner instantiation is the only safe path for stateful tires:
-	//     for (int i = 0; i < n; i++) set_corner_tire(i, new_instance);
-	//
-	// To use this convenience API in the future, add a virtual
-	// Ref<TireModel> duplicate() const to TireModel and override it per
-	// version to deep-copy state.
-	//ERR_PRINT("VehicleBody::set_all_tires() shares stateful tire instances "
-			//"across corners. Use set_corner_tire() per index with a fresh "
-			//"instance instead.");
-//}
-
-// 
+//
 // Tuning Setters & Getters
-// 
+//
 void VehicleBody::set_mass(float p_mass) {
 	// NaN > 100 is false, so the ternary accidentally falls through to
 	// 100.0f — correct outcome but not by design. Make it explicit so
@@ -374,6 +373,7 @@ void VehicleBody::set_max_engine_torque(float p_val) {
 float VehicleBody::get_max_engine_torque() const {
 	return m_max_engine_torque;
 }
+
 float VehicleBody::get_mass() const { return m_mass; }
 
 void VehicleBody::set_cg_to_front(float p_cg) {
@@ -420,9 +420,11 @@ void VehicleBody::set_space_rid(const RID &p_rid) {
 RID VehicleBody::get_space_rid() const {
 	return m_space_rid;
 }
+
 void VehicleBody::set_chassis_rid(const RID &p_rid) {
 	m_chassis_rid = p_rid;
 }
+
 float VehicleBody::get_wheel_slip_ratio(int p_index) const {
 	if (p_index >= 0 && p_index < 4) return m_wheel_outputs[p_index].slip_ratio;
 	return 0.0f;
@@ -433,27 +435,28 @@ float VehicleBody::get_wheel_slip_angle(int p_index) const {
 	return 0.0f;
 }
 
-float VehicleBody::get_wheel_omega(int p_index) const { // NEW
+float VehicleBody::get_wheel_omega(int p_index) const {
 	if (p_index >= 0 && p_index < 4) return m_omega[p_index];
 	return 0.0f;
 }
 
 void VehicleBody::set_suspension_mount(int p_index, const Vector3 &p_pos) {
-    if (p_index >= 0 && p_index < 4) {
-        // Reject NaN. Suspension mounts feed the raycast origin (T2c) and
-        // body-frame force application (all tiers). A NaN mount poisons
-        // every corner force calculation on the next step, and the
-        // poisoned force poisons velocity, then position — permanent.
-        if (std::isnan(p_pos.x) || std::isnan(p_pos.y) || std::isnan(p_pos.z)) return;
-        m_suspension_mounts[p_index] = p_pos;
-    }
+	if (p_index >= 0 && p_index < 4) {
+		// Reject NaN. Suspension mounts feed the raycast origin (T2c) and
+		// body-frame force application (all tiers). A NaN mount poisons
+		// every corner force calculation on the next step, and the
+		// poisoned force poisons velocity, then position — permanent.
+		if (std::isnan(p_pos.x) || std::isnan(p_pos.y) || std::isnan(p_pos.z)) return;
+		m_suspension_mounts[p_index] = p_pos;
+	}
 }
+
 Vector3 VehicleBody::get_suspension_mount(int p_index) const {
-    if (p_index >= 0 && p_index < 4) return m_suspension_mounts[p_index];
-    return Vector3(0,0,0);
+	if (p_index >= 0 && p_index < 4) return m_suspension_mounts[p_index];
+	return Vector3(0, 0, 0);
 }
-void VehicleBody::set_suspension_travel(float p_val)
- {
+
+void VehicleBody::set_suspension_travel(float p_val) {
 	// Math::clamp does not handle NaN — reject before clamping.
 	if (std::isnan(p_val)) return;
 	m_suspension_travel = Math::clamp(p_val, 0.05f, 1.0f);

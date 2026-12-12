@@ -28,6 +28,10 @@ void DrivetrainMid::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_final_drive"), &DrivetrainMid::get_final_drive);
     ClassDB::bind_method(D_METHOD("set_efficiency", "eff"), &DrivetrainMid::set_efficiency);
     ClassDB::bind_method(D_METHOD("get_efficiency"), &DrivetrainMid::get_efficiency);
+    
+    ClassDB::bind_method(D_METHOD("set_diff_lock", "lock"), &DrivetrainMid::set_diff_lock);
+    ClassDB::bind_method(D_METHOD("get_diff_lock"), &DrivetrainMid::get_diff_lock);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "diff_lock"), "set_diff_lock", "get_diff_lock");
 
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "final_drive"), "set_final_drive", "get_final_drive");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "efficiency"),  "set_efficiency",  "get_efficiency");
@@ -112,9 +116,58 @@ DrivetrainResult DrivetrainMid::do_step(const std::array<float, 4> &wheel_rpms,
     const float clutch_out  = eo.torque * m_clutch;
     const float axle_torque = clutch_out * ratio * m_final_drive * m_efficiency;
 
-    // --- 6. Split to wheels via open diff ---
+    // --- 6. Split to wheels via differential ---
     for (int i = 0; i < 4; i++) {
         r.wheel_torque[i] = axle_torque * m_drive_fraction[i];
+    }
+
+    // Differential Logic: transfer torque from the faster-spinning wheel 
+    // to the slower-spinning wheel if locked.
+    if (m_diff_lock > 0.0f) {
+        // Calculate left and right average driven RPMs
+        float left_rpm = 0.0f, right_rpm = 0.0f;
+        float left_frac = 0.0f, right_frac = 0.0f;
+
+        for (int i = 0; i < 4; i++) {
+            if (i % 2 == 0) { // Left wheels (0, 2)
+                left_rpm += wheel_rpms[i] * m_drive_fraction[i];
+                left_frac += m_drive_fraction[i];
+            } else {          // Right wheels (1, 3)
+                right_rpm += wheel_rpms[i] * m_drive_fraction[i];
+                right_frac += m_drive_fraction[i];
+            }
+        }
+        
+        left_rpm = (left_frac > 0.0f) ? (left_rpm / left_frac) : 0.0f;
+        right_rpm = (right_frac > 0.0f) ? (right_rpm / right_frac) : 0.0f;
+
+        // RPM difference (positive means left is spinning faster)
+        float rpm_diff = left_rpm - right_rpm;
+        
+        // Transfer factor: how much torque to move from fast to slow wheel
+        float transfer_torque = rpm_diff * m_diff_lock * 0.5f;
+
+        // Clamp transfer to half the axle torque. Without this, a
+        // spinning wheel produced unbounded rpm_diff (thousands of RPM),
+        // transfer_torque grew past the base axle torque, and one wheel
+        // ended up with NEGATIVE torque (braking it) while the other
+        // got double-loaded. On a RWD burnout this fed back into the
+        // tire model as violent slip oscillation. A real LSD clutch pack
+        // has finite preload — transfer can't exceed what the clutch
+        // holds. Half the axle torque is a generous in-game bound that
+        // still lets the diff act clearly without destabilizing.
+        const float max_transfer = std::fabs(axle_torque) * 0.5f;
+        if (transfer_torque >  max_transfer) transfer_torque =  max_transfer;
+        if (transfer_torque < -max_transfer) transfer_torque = -max_transfer;
+
+        // Apply the transfer
+        for (int i = 0; i < 4; i++) {
+            if (i % 2 == 0 && left_frac > 0.0f) {
+                r.wheel_torque[i] -= transfer_torque * m_drive_fraction[i] / left_frac;
+            } else if (i % 2 != 0 && right_frac > 0.0f) {
+                r.wheel_torque[i] += transfer_torque * m_drive_fraction[i] / right_frac;
+            }
+        }
     }
 
     // --- 7. Fill output ---

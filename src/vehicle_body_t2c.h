@@ -2,14 +2,15 @@
 
 #include <godot_cpp/variant/quaternion.hpp>
 #include <godot_cpp/variant/vector3.hpp>
-#include <godot_cpp/classes/sphere_shape3d.hpp>
-#include <godot_cpp/classes/physics_shape_query_parameters3d.hpp>
 #include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
 
 
 #include "vehicle_body.h"
 #include "tire_model.h"
 #include "tire_model_v2.h"
+#include "chassis_collider.h"
+#include <vector>
+
 
 
 using namespace godot;
@@ -18,7 +19,7 @@ using namespace godot;
 // CornerConfigT2c - per-corner suspension parameters
 // 
 struct CornerConfigT2c {
-	float spring_rate = 20000.0f;
+	float spring_rate = 15000.0f;
 	float damper_bump = 2000.0f;
 	float damper_rebound = 5000.0f;
 };
@@ -27,10 +28,20 @@ struct CornerConfigT2c {
 // VehicleBodyT2c - full 6-DOF rigid body chassis
 // 
 // See docs/patterns/05-vehicle-body-t2.md for the tier design.
-// 
+//
+
 class VehicleBodyT2c : public VehicleBody {
 	GDCLASS(VehicleBodyT2c, VehicleBody)
 
+	// Chassis collision
+	Ref<ChassisCollider> m_chassis_collider;
+	std::vector<ChassisContact> m_frame_contacts;
+	// Bodywork-on-world friction. NOT tire grip — m_base_friction is the
+	// tire model's grip (1.1). Bodywork against walls/concrete is far
+	float m_chassis_friction = 0.2f;// slipperier; using tire grip there makes wall hits grab and flip.
+ 
+
+	// Chassis-specific
 	// Chassis-specific
 	float m_eq_height = 0.3f;
 	Vector3 m_angular_velocity;
@@ -43,7 +54,7 @@ class VehicleBodyT2c : public VehicleBody {
 	//   I_roll  ≈ 0.10 * m * (track² + h²)
 	//   I_pitch ≈ 0.20 * m * (h² + (wheelbase/2)²)
 	//   I_yaw   ≈ 0.15 * m * wheelbase²
-	// Defaults match an ~800 kg car with the default 2.6 m wheelbase.
+	// Defaults match an ~800 kg car with the default 2.6 m wheelbase like an f1.
 	Vector3 m_inertia = Vector3(400.0f, 3000.0f, 1800.0f);
 
 	// Inverse inertia is derived, not stored. Prevents desync between
@@ -80,6 +91,8 @@ class VehicleBodyT2c : public VehicleBody {
 	float m_downforce_coefficient = 0.00f;
 	float m_frontal_area = 2.20f;
 
+	
+
     	
 
   	// Tires (order: FL, FR, RL, RR). Abstract base for runtime selection.
@@ -113,8 +126,14 @@ protected:
 
 	Vector3 m_wheel_world_positions[4];
 
-    // -- CACHED RAY QUERY DATA (replaces the old sphere cast_motion) --
+   	// -- CACHED RAY QUERY DATA (Bulletproof) --
 	Ref<PhysicsRayQueryParameters3D> m_ray_queries[4];
+	// --- DEBUG DATA (12 rays: 4 wheels * 3 rays) ---
+	Vector3 m_dbg_ray_start[12] = {};
+	Vector3 m_dbg_ray_end[12] = {};
+	Vector3 m_dbg_ray_hit[12] = {};
+	Vector3 m_dbg_ray_normal[12] = {};
+	bool m_dbg_ray_found[12] = {};
 
 	// -- SUSPENSION STATE (integrator states, not measurements) --
 	float m_comp_state[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -142,6 +161,12 @@ public:
 	Vector3 get_velocity() const;
 	Quaternion get_orientation() const;
 	Vector3 get_angular_velocity() const;
+	// Chassis Collider Box Tuning
+	void set_chassis_box_extents(const Vector3& p_extents);
+	void set_chassis_box_offset(const Vector3& p_offset);
+	Vector3 get_chassis_box_extents() const;
+	Vector3 get_chassis_box_offset() const;
+
 
 	float get_camber_angle_for_corner(int p_index) const;
 
@@ -156,18 +181,30 @@ public:
 	void set_frontal_area(float p_val);
 	float get_frontal_area() const;
 
+	// Chassis Collision Accessors
+	void set_chassis_friction(float p_val);
+	float get_chassis_friction() const;
+
+	// Debug Accessors for CarVisual.cs (12 rays)
+	Vector3 get_dbg_ray_start(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_start[p_index] : Vector3(); }
+	Vector3 get_dbg_ray_end(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_end[p_index] : Vector3(); }
+	Vector3 get_dbg_ray_hit(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_hit[p_index] : Vector3(); }
+	Vector3 get_dbg_ray_normal(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_normal[p_index] : Vector3(); }
+	bool get_dbg_ray_found(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_found[p_index] : false; }
+	
+	float get_physics_dt() const { return m_last_dt; }
+	float m_last_dt = 0.0f; // Add this variable
+
 	float get_wheel_radius() const;
 	float get_suspension_travel() const;
 
 
-// NOTE: get_corner_load() returns m_corner_loads, which step() populates
-// from the spherecast contact data each frame. An airborne car reports
-// its aero-only load (suspension_f = 0 + corner_downforce). Before the
+
 // first step() after construction/reset, all values are 0.
 	float get_corner_load(int p_index) const;
 	float get_corner_compression(int p_index) const;
 	float get_steer_angle_for_corner(int p_index) const;
-		// Tire selection
+	// Tire selection
 	int get_corner_count() const override { return 4; }
 	void set_corner_tire(int p_index, const Ref<TireModel> &p_tire) override;
 	Ref<TireModel> get_corner_tire(int p_index) const override;

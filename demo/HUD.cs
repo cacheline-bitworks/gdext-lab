@@ -13,6 +13,9 @@ public partial class HUD : CanvasLayer
     private float _redlineRpm   = 8000f;
     private float _idleRpm      = 800f;
 
+    // Hardcoded to match EnginePhenomenological::m_max_boost_bar default.
+    private const float MAX_BOOST_BAR = 1.5f;
+
     // Cached drivetrain detection — re-checked only when instance changes.
     private GodotObject? _cachedDrivetrain = null;
     private bool _cachedHasGears = false;
@@ -22,7 +25,7 @@ public partial class HUD : CanvasLayer
     {
         _label = new RichTextLabel();
         _label.Position = new Vector2(20, 20);
-        _label.CustomMinimumSize = new Vector2(640, 320);
+        _label.CustomMinimumSize = new Vector2(680, 400);
         _label.BbcodeEnabled = true;
         _label.FitContent = true;
         _label.ScrollActive = false;
@@ -126,17 +129,27 @@ public partial class HUD : CanvasLayer
                            $"[b]Brk[/b] {brake:F2}   " +
                            $"[b]Steer[/b] {steer:+0.00;-0.00}";
 
+        // --- Physics Telemetry ---
+        string freqStr = "?";
+        string dtStr = "?";
+        if (_car.HasMethod("get_current_frequency"))
+            freqStr = $"{(float)_car.Call("get_current_frequency"):F1} Hz";
+        if (_car.HasMethod("get_physics_dt"))
+            dtStr = $"{(float)_car.Call("get_physics_dt"):F3}s";
+
+        string telemetryLine = $"\n[color=gray]Physics:[/color] {freqStr}  [color=gray]| dt:[/color] {dtStr}";
+
         // --- Keyboard hints ---
         string keyHint = _cachedHasGears
             ? "\n[color=gray]Controls:[/color]  " +
-              "[b][[/b] downshift  [b]][/b] upshift  " +
-              "[b]R[/b] respawn  [b]1-5[/b] swap tier"
+              "[b][[/b] downshift  [b]][/b] upshift  [b]M[/b] shift mode  " +
+              "[b]T[/b] TCS  [b]A[/b] ABS  [b]Y[/b] Diff  [b]R[/b] respawn  [b]1-5[/b] tier"
             : "\n[color=gray]Controls:[/color]  " +
-              "[b]R[/b] respawn  [b]1-5[/b] swap tier";
+              "[b]T[/b] TCS  [b]A[/b] ABS  [b]R[/b] respawn  [b]1-5[/b] swap tier";
 
         _label.Text =
             $"{title}\n{speedLine}\n{inputLine}{slipInfo}{tireInfo}\n" +
-            $"{drivetrainInfo}{keyHint}";
+            $"{drivetrainInfo}{telemetryLine}{keyHint}";
     }
 
     // --- Drivetrain panel ---
@@ -148,8 +161,6 @@ public partial class HUD : CanvasLayer
         if (dtObj == null) return "";
 
         // Re-detect type only when the instance changes.
-        // Prefer has_gearbox() (correct capability query); fall back to
-        // method-name sniffing for old builds / custom drivetrains.
         if (dtObj != _cachedDrivetrain)
         {
             _cachedDrivetrain = dtObj;
@@ -163,22 +174,29 @@ public partial class HUD : CanvasLayer
         float load = (float)dtObj.Call("get_engine_load");
         int   gear = (int)dtObj.Call("get_gear");
 
-        // Boost and engine state — int + float, no enum binding needed.
-        // Method guard so an old build or custom drivetrain won't crash.
         float boost = dtObj.HasMethod("get_turbo_pressure")
             ? (float)dtObj.Call("get_turbo_pressure")
             : 0f;
 
-        // Matches EngineState enum values:
-        //   0=Idle, 1=Running, 2=OverrunCut, 3=RevLimitCut, 4=Bogging
         int stateInt = dtObj.HasMethod("get_engine_state")
             ? (int)dtObj.Call("get_engine_state")
             : 1;
 
+        // --- ELECTRONICS (ABS / TCS / DIFF) ---
+        bool abs = _car.HasMethod("get_abs_enabled") ? (bool)_car.Call("get_abs_enabled") : false;
+        bool tcs = _car.HasMethod("get_tcs_enabled") ? (bool)_car.Call("get_tcs_enabled") : false;
+        float diff_lock = dtObj.HasMethod("get_diff_lock") ? (float)dtObj.Call("get_diff_lock") : 0.0f;
+
+        string absStr = abs ? "[color=lime]ABS ON[/color]" : "[color=red]ABS OFF[/color]";
+        string tcsStr = tcs ? "[color=lime]TCS ON[/color]" : "[color=red]TCS OFF[/color]";
+        string diffStr = diff_lock > 0.5f ? "[color=orange]DIFF LOCK[/color]" : "[color=cyan]DIFF OPEN[/color]";
+
+        string electronics = $"\nAssists: {absStr} | {tcsStr} | {diffStr}";
+
         if (!_cachedHasGears)
         {
             return $"\n[color=gray]───── DRIVETRAIN (no gearbox) ─────[/color]\n" +
-                   $"[color=gray]Fake RPM ≈ {rpm:F0}[/color]";
+                   $"[color=gray]Fake RPM ≈ {rpm:F0}[/color]" + electronics;
         }
 
         // Gear label + color
@@ -188,16 +206,20 @@ public partial class HUD : CanvasLayer
         else if (gear == 0) { gearLabel = "N";            gearColor = "gray";   }
         else                { gearLabel = gear.ToString(); gearColor = "white";  }
 
-        string bar   = BuildRpmBar(rpm);
-        string hint = BuildShiftHint(rpm, gear, _shiftMode);
-        string loadBar = BuildLoadBar(load);
+        string bar      = BuildRpmBar(rpm);
+        string hint     = BuildShiftHint(rpm, gear, _shiftMode);
+        string loadBar  = BuildLoadBar(load);
+        string boostBar = BuildBoostBar(boost);
+        string stateLabel = StateLabel(stateInt);
+        string stateColor = StateColor(stateInt);
 
         return $"\n[color=gray]───── GEARBOX ─────[/color]\n" +
                $"[font_size=28][b][color={gearColor}]GEAR {gearLabel}[/color][/b][/font_size]  " +
                $"{bar}  [b]{rpm:F0}[/b] RPM  " +
-               $"[color=gray]·[/color] [color={StateColor(stateInt)}][b]{StateLabel(stateInt)}[/b][/color]\n" +
+               $"[color=gray]·[/color] [color={stateColor}][b]{stateLabel}[/b][/color]\n" +
                $"Load  {loadBar} {load:P0}{hint}\n" +
-               $"Boost {BuildBoostBar(boost)} {boost:F2} bar";
+               $"Boost {boostBar} {boost:F2} / {MAX_BOOST_BAR:F2} bar" +
+               electronics;
     }
 
     // 20-char RPM bar, colored by zone.
@@ -233,31 +255,30 @@ public partial class HUD : CanvasLayer
                $"[color=darkgray]{new string('▯', width - filled)}[/color]";
     }
 
-   private string BuildShiftHint(float rpm, int gear, string mode)
-{
-    if (gear < 1) return "";
-    string prefix = mode switch
+    private string BuildShiftHint(float rpm, int gear, string mode)
     {
-        "AUTOMATIC"  => "[gray]AUTO[/gray] ",
-        "SEQUENTIAL" => "[cyan]SEQ[/cyan] ",
-        "MANUAL"     => "[orange]MAN[/orange] ",
-        _ => ""
-    };
-    if (rpm >= _redlineRpm)
-        return $"  {prefix}[color=red][b]!!! REDLINE !!![/b][/color]";
-    if (rpm >= _upShiftRpm && gear < 6)
-        return $"  {prefix}[color=yellow][b]▲ SHIFT UP (])[/b][/color]";
-    if (rpm <= _downShiftRpm && gear > 1)
-        return $"  {prefix}[color=deepskyblue][b]▼ SHIFT DOWN ([)[/b][/color]";
-    return "";
-}
-    // 10-char boost bar. Hardcoded max=1.5 to match EnginePhenomenological
-    // default m_max_boost_bar. If you tune that, update 1.5 here too.
+        if (gear < 1) return "";
+        string prefix = mode switch
+        {
+            "AUTOMATIC"  => "[gray]AUTO[/gray] ",
+            "SEQUENTIAL" => "[cyan]SEQ[/cyan] ",
+            "MANUAL"     => "[orange]MAN[/orange] ",
+            _ => ""
+        };
+        if (rpm >= _redlineRpm)
+            return $"  {prefix}[color=red][b]!!! REDLINE !!![/b][/color]";
+        if (rpm >= _upShiftRpm && gear < 6)
+            return $"  {prefix}[color=yellow][b]▲ SHIFT UP (])[/b][/color]";
+        if (rpm <= _downShiftRpm && gear > 1)
+            return $"  {prefix}[color=deepskyblue][b]▼ SHIFT DOWN ([)[/b][/color]";
+        return "";
+    }
+
+    // 10-char boost bar.
     private string BuildBoostBar(float boost)
     {
         const int width = 10;
-        const float maxBoost = 1.5f;
-        float t = Mathf.Clamp(boost / maxBoost, 0f, 1f);
+        float t = Mathf.Clamp(boost / MAX_BOOST_BAR, 0f, 1f);
         int filled = Mathf.RoundToInt(t * width);
 
         string color;

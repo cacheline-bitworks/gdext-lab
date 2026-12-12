@@ -1,3 +1,4 @@
+
 using Godot;
 using GDExtensionBindgen;
 
@@ -71,6 +72,29 @@ public partial class SimulationManager : Node3D
                 case Key.M: CycleShiftMode(); break;
                 case Key.Bracketleft:  _shift_controller?.OnShiftDown(); break;
                 case Key.Bracketright: _shift_controller?.OnShiftUp();   break;
+                case Key.T:
+                    if (_car != null) {
+                        bool tcs = (bool)_car.Call("get_tcs_enabled");
+                        _car.Call("set_tcs_enabled", !tcs);
+                        GD.Print($"TCS: {!tcs}");
+                    }
+                    break;
+                case Key.A:
+                    if (_car != null) {
+                        bool abs = (bool)_car.Call("get_abs_enabled");
+                        _car.Call("set_abs_enabled", !abs);
+                        GD.Print($"ABS: {!abs}");
+                    }
+                    break;
+                case Key.Y:
+                    var dt = _car?.GetDrivetrain();
+                    if (dt != null && dt.HasMethod("set_diff_lock")) {
+                        float lock_val = (float)dt.Call("get_diff_lock");
+                        lock_val = (lock_val > 0.5f) ? 0.0f : 1.0f; // Toggle Open / Locked
+                        dt.Call("set_diff_lock", lock_val);
+                        GD.Print($"Diff Lock: {lock_val}");
+                    }
+                    break;
             }
         }
     }
@@ -111,14 +135,25 @@ public partial class SimulationManager : Node3D
     private void Respawn()
     {
         if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
+        
+        // 1. Call reset first to clear yaw, orientation, and angular velocity
+        _car.Call("reset");
+        
+        // 2. Then teleport to spawn position
         _car.SetPosition(new Vector3(SpawnXZ.X, ComputeSpawnY(), SpawnXZ.Y));
+        
+        // 3. Ensure velocity is completely zeroed out
         _car.Call("set_velocity", Vector3.Zero);
     }
 
-    private float ComputeSpawnY()
+           private float ComputeSpawnY()
     {
-        if (_currentTier < 4 || _rig == null) return 0.4f;
-        return _rig.WheelRadius - _rig.RideHeight;
+        if (_currentTier == 1 || _rig == null) return 0.4f;
+        
+        // Spawn at equilibrium: Chassis Y = WheelRadius + SuspensionTravel - RideHeight.
+        // Adding SuspensionTravel prevents the springs from being max-compressed
+        // on spawn, which launches the car into the air where it has no tire grip.
+        return _rig.WheelRadius - _rig.RideHeight + _rig.SuspensionTravel;
     }
 
     private void SwapTier(int tier)
@@ -166,7 +201,6 @@ public partial class SimulationManager : Node3D
 
         if (_hud != null) _hud.SetTarget(_car, tier, UpShiftRPM, DownShiftRPM);
 
-        // Rebind shift controller to the new car's drivetrain
         if (_drivetrainHasGears && _shift_controller != null)
         {
             var dt = _car.GetDrivetrain();
@@ -232,7 +266,6 @@ public partial class SimulationManager : Node3D
         var actual = car.GetDrivetrain();
         _drivetrainHasGears = actual != null && (bool)actual.Call("has_gearbox");
 
-        // (Re)build shift controller for whatever this drivetrain is
         RebuildShiftController();
 
         GD.Print($"Drivetrain: {(actual != null ? actual.GetClass().ToString() : "null")} (has_gearbox={_drivetrainHasGears})");
@@ -250,19 +283,67 @@ public partial class SimulationManager : Node3D
         if (Input.IsActionPressed("steer_left"))  steer -= 1.0f;
         if (Input.IsActionPressed("steer_right")) steer += 1.0f;
 
+        // INTUITIVE STEERING: Invert steering input when reversing.
+        // If the player presses Right (steer = 1) while in reverse, we send 
+        // Left (-1) to the physics engine. This makes the car go right, 
+        // which is what the player expects.
+        if (_drivetrainHasGears) {
+            var dt = _car.GetDrivetrain();
+            if (dt != null && (int)dt.Call("get_gear") == -1) {
+                steer = -steer;
+            }
+        }
+
         float targetThrottle = Input.IsActionPressed("accelerate") ? 1.0f : 0.0f;
         float targetBrake    = Input.IsActionPressed("brake")      ? 1.0f : 0.0f;
 
         _currentThrottle = Mathf.MoveToward(_currentThrottle, targetThrottle, (float)delta * ThrottleRampRate);
         _currentBrake    = Mathf.MoveToward(_currentBrake,    targetBrake,    (float)delta * BrakeRampRate);
 
-        // Shift controller may override throttle (manual lift, auto blip)
         float effectiveThrottle = _currentThrottle;
+        float effectiveBrake = _currentBrake;
+
         if (_drivetrainHasGears && _shift_controller != null)
-            effectiveThrottle = _shift_controller.Update(delta, _currentThrottle);
+        {
+            float speed = (float)_car.GetVelocity().Length();
+            
+            // The shift controller decides if we need to shift gears based on inputs
+            effectiveThrottle = _shift_controller.Update(delta, _currentThrottle, _currentBrake, speed);
+
+            // THE PEDAL SWAP:
+            // If we are in Reverse, pressing S (Brake) should accelerate us backwards.
+            // Pressing W (Throttle) should brake us.
+            var dt = _car.GetDrivetrain();
+            if (dt != null && (int)dt.Call("get_gear") == -1)
+            {
+                effectiveThrottle = _currentBrake; // S accelerates
+                effectiveBrake = _currentThrottle; // W brakes
+                
+                // Keep the steering intuitive (right goes right in reverse)
+                steer = -steer; 
+            }
+        }
 
         _car.SetThrottle(effectiveThrottle);
-        _car.SetBrake(_currentBrake);
+        _car.SetBrake(effectiveBrake);
         _car.SetSteer(steer);
+    }
+
+    private void ShiftBy(int delta)
+    {
+        if (!_drivetrainHasGears) return;
+        if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
+
+        var drivetrain = _car.GetDrivetrain();
+        if (drivetrain == null) return;
+
+        int gear = (int)drivetrain.Call("get_gear");
+        int newGear = Mathf.Clamp(gear + delta, -1, 6);
+        if (newGear != gear)
+        {
+            drivetrain.Call("set_gear", newGear);
+            if (LogGearShifts)
+                GD.Print($"[MANUAL SHIFT] gear {gear} → {newGear}");
+        }
     }
 }

@@ -21,7 +21,7 @@ using namespace godot;
 //   - Wheel angular velocities
 //   - Resistance forces (rolling + drag + low-speed damping)
 //   - Wheel spin integration helper
-//
+//   -ABS
 // Subclasses own their orientation state (yaw scalar vs quaternion) and
 // their per-tier step() logic.
 //
@@ -34,11 +34,11 @@ protected:
 	// Optional override for tiers that supply their own aero drag model.
 	// When true, apply_resistance() skips the 0.4*v^2 drag term but still
 	// applies rolling resistance and anti-creep damping. T2c overrides this
-	// — it runs a proper 0.5*rho*Cd*A*v^2 model in step() that was being
-	// double-applied with the base drag (~2x real drag at speed).
+	// — it runs a proper 0.5*rho*Cd*A*v^2 model in step() 
+	// 
 	virtual bool has_custom_drag() const { return false; }
 
-  	// --- Mass and geometry ---
+  	// --- Mass and geometry --
 	float m_mass = 800.0f;
 	float m_wheel_base = 2.6f;
 	float m_track_width = 1.6f;
@@ -91,24 +91,30 @@ protected:
 		m_yaw_inertia = 0.55f * m_mass * m_wheel_base * m_wheel_base;
 	}
 
-	// --- Wheels (order: FL, FR, RL, RR). T1/T2a use slots 0 and 1 only. ---
+	// --- Wheels (order: FL, FR, RL, RR). T1/T2a use slots 0 and 1 only. --
 	float m_omega[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-	// --- Drivetrain (default installed in constructor) ---
+	// --- Drivetrain (default installed in constructor) --
 	// Every tier holds one. Swappable at runtime via set_drivetrain().
 	Ref<DrivetrainBase> m_drivetrain;
 
-	// --- Driver inputs ---
+	// --- Driver inputs --
 	float m_throttle = 0.0f;
 	float m_brake_input = 0.0f;
 	float m_steer_input = 0.0f;
 
 	// --- Limits ---
 	// Wheel-side torque. What DrivetrainSimple returns directly, no gearbox.
-    // DrivetrainMid/Advanced use max_engine_torque + gear_ratios + final_drive.
+    // 
 	float m_max_engine_torque = 2000.0f;
 	float m_max_brake_torque = 6000.0f;
 	float m_max_steer_angle = 0.25f;
+
+	// --- ABS & TCS --
+	bool m_abs_enabled = true;
+	bool m_tcs_enabled = true;
+	float m_abs_slip_threshold = 0.10f; // Slip ratio at which ABS kicks in
+	float m_tcs_slip_threshold = 0.10f; // Slip ratio at which TCS kicks in 
 
 	static void _bind_methods();
 
@@ -137,7 +143,7 @@ public:
 	// angular velocity, suspension oscillation, etc.).
 	virtual void reset();
 
-	// --- Drivetrain ---
+	// --- Drivetrain --
 	void set_drivetrain(const Ref<DrivetrainBase> &p_drivetrain);
 	Ref<DrivetrainBase> get_drivetrain() const;
 
@@ -186,8 +192,19 @@ public:
 	void set_base_friction(float p_friction);
 	float get_base_friction() const;
 
-	// --- Exposing dimensions to frontend ---
+	void set_abs_enabled(bool p_enabled) { m_abs_enabled = p_enabled; }
+	bool get_abs_enabled() const { return m_abs_enabled; }
+	void set_abs_slip_threshold(float p_val) { m_abs_slip_threshold = Math::clamp(p_val, 0.05f, 0.9f); }
+	float get_abs_slip_threshold() const { return m_abs_slip_threshold; }
+
+	void set_tcs_enabled(bool p_enabled) { m_tcs_enabled = p_enabled; }
+	bool get_tcs_enabled() const { return m_tcs_enabled; }
+	void set_tcs_slip_threshold(float p_val) { m_tcs_slip_threshold = Math::clamp(p_val, 0.05f, 0.9f); }
+	float get_tcs_slip_threshold() const { return m_tcs_slip_threshold; }
+
+	// --- Exposing dimensions to frontend --
 	void set_wheel_base(float p_val) {
+		//
 		// Reject NaN — would propagate into m_cg_to_rear, then into load
 		// split, weight transfer, and geometry offsets; every physics step
 		// downstream would be wrong.
@@ -197,12 +214,14 @@ public:
 		// negative m_cg_to_rear (rear arm behind the CG) — physically
 		// impossible and produces negative load split downstream.
 		m_wheel_base = p_val > 0.5f ? p_val : 0.5f;
+		//
 		// Re-clamp cg_to_front to the (possibly smaller) wheelbase. The
 		// only way cg_to_front can be out of range after this is if
 		// set_wheel_base was called with a value smaller than the current
-		// cg_to_front + 0.5 — a real frontend scenario (shrinking the car).
+		// cg_to_front + 0.5 — a real frontend scenario met before(shrinking the car).
 		if (m_cg_to_front < 0.5f) m_cg_to_front = 0.5f;
 		if (m_cg_to_front > m_wheel_base - 0.5f) m_cg_to_front = m_wheel_base - 0.5f;
+		//
 		// Recompute rear CG so the order of set_wheel_base / set_cg_to_front
 		// doesn't matter. Without this, calling set_cg_to_front before
 		// set_wheel_base leaves m_cg_to_rear computed from the old wheelbase.
@@ -212,6 +231,7 @@ public:
 	float get_wheel_base() const { return m_wheel_base; }
 	
 	void set_track_width(float p_val) {
+		//
 		// Reject NaN — propagates into ackermann geometry and corner
 		// positions in the 4-wheel tiers.
 		if (std::isnan(p_val)) return;
@@ -220,6 +240,7 @@ public:
 	float get_track_width() const { return m_track_width; }
 
 	void set_wheel_radius(float p_val) {
+		//
 		// Reject NaN — m_wheel_radius feeds slip ratio, reaction torque,
 		// and the raycast length in T2c. NaN would poison all three.
 		if (std::isnan(p_val)) return;
@@ -240,7 +261,7 @@ public:
     void set_suspension_mount(int index, const Vector3 &p_pos);
     Vector3 get_suspension_mount(int index) const;
 
-	// --- Tire selection ---
+	// --- Tire selection --
 	
 	virtual int get_corner_count() const = 0;
 

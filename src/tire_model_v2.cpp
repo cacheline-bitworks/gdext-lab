@@ -228,21 +228,20 @@ WheelOutput TireModelV2::step(const WheelInput &p_input) {
     const float f_peak_x = mu_eff * Fz_clamped;                                  // longitudinal ceiling
     const float f_peak_y = mu_eff * Fz_clamped * camber_grip;                    // camber raises lateral peak
 
-    if (f_peak_x > 1.0f) {
-    // Per-axis ellipse: (fx/fx_peak)^2 + (fy/fy_peak)^2 <= 1.
-    // When camber_grip == 1.0 (no camber), this reduces exactly to the
-    // previous circular constraint — no regression for non-cambered tiers.
-    const float nx = fx / f_peak_x;
-    const float ny = fy / f_peak_y;
-    const float ellipse = nx * nx + ny * ny;
-    if (ellipse > 1.0f) {
-        const float scale = 1.0f / std::sqrt(ellipse);
-        fx *= scale;
-        fy *= scale;
-    }
+        // Safely handle low load (airborne or barely touching)
+    if (f_peak_x > 0.1f) {
+        const float nx = fx / f_peak_x;
+        const float ny = fy / f_peak_y;
+        const float ellipse = nx * nx + ny * ny;
+        if (ellipse > 1.0f) {
+            const float scale = 1.0f / std::sqrt(ellipse);
+            fx *= scale;
+            fy *= scale;
+        }
     } else {
-    fx = 0.0f;
-    fy = 0.0f;
+        // If load is less than 0.1N, the car is in the air.
+        fx = 0.0f;
+        fy = 0.0f;
     }
 	output.moment_z = -fy * m_pneumatic_trail;
 

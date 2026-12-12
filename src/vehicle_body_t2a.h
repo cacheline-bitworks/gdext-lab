@@ -1,10 +1,13 @@
 #pragma once
 
 #include <godot_cpp/variant/vector3.hpp>
+#include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
 
 #include "vehicle_body.h"
 #include "tire_model.h"
 #include "tire_model_v2.h"
+#include "chassis_collider.h"
+#include <vector>
 
 using namespace godot;
 
@@ -46,6 +49,37 @@ class VehicleBodyT2a : public VehicleBody {
 	Ref<TireModel> m_front_tire;
 	Ref<TireModel> m_rear_tire;
 
+	// Chassis Collider
+	Ref<ChassisCollider> m_chassis_collider;
+	std::vector<ChassisContact> m_frame_contacts;
+
+	// -- RAYCAST SUSPENSION --
+	Ref<PhysicsRayQueryParameters3D> m_ray_queries[2];
+	float m_comp_state[2] = {0.0f, 0.0f};
+	Vector3 m_contact_normal[2] = { Vector3(0,1,0), Vector3(0,1,0) };
+	float m_corner_loads[2] = {0.0f, 0.0f};
+
+	// Debug Data
+	Vector3 m_dbg_ray_start[2] = {};
+	Vector3 m_dbg_ray_end[2] = {};
+	Vector3 m_dbg_ray_hit[2] = {};
+	Vector3 m_dbg_ray_normal[2] = {};
+	bool m_dbg_ray_found[2] = {false, false};
+
+	// Mass-scaled pitch inertia. Matches T2b's pattern. Without it,
+	// pitch response amplitude scales with mass (tire pitch moment
+	// scales with mass but inertia doesn't), so a heavy vehicle slams
+	// to the pitch clamp under any brake input while a light one
+	// barely pitches. Spring/damper are also scaled in step()
+	// (spring_scale = m_mass/800). Together they keep pitch natural
+	// frequency and response amplitude mass-invariant across F1,
+	// sedan, and bus.
+	void update_derived_inertias() override {
+		VehicleBody::update_derived_inertias();
+		const float scale = m_mass / 800.0f;
+		m_pitch_inertia = 1800.0f * scale;
+	}
+
 protected:
 	static void _bind_methods();
 
@@ -58,7 +92,13 @@ public:
 	float get_yaw_rate() const;
 	float get_speed() const;
 	Vector3 get_velocity() const;
-		// Tire selection
+
+	float get_corner_compression(int p_index) const { 
+		if (p_index == 0) return m_comp_state[0];
+		if (p_index == 1) return m_comp_state[1];
+		return 0.0f;
+	}
+	// Tire selection
 	int get_corner_count() const override { return 2; }
 	void set_corner_tire(int p_index, const Ref<TireModel> &p_tire) override;
 	Ref<TireModel> get_corner_tire(int p_index) const override;
@@ -69,10 +109,30 @@ public:
 	float get_pitch() const;
 	float get_pitch_rate() const;
 
-	float get_front_compression() const;
-	float get_rear_compression() const;
-	float get_front_load() const;
-	float get_rear_load() const;
+	float get_front_compression() const { return m_comp_state[0] * 1000.0f; }
+	float get_rear_compression() const { return m_comp_state[1] * 1000.0f; }
+	float get_front_load() const { return m_corner_loads[0]; }
+	float get_rear_load() const { return m_corner_loads[1]; }
+
+	void set_chassis_box_extents(const Vector3& p_extents) {
+		Vector3 offset = m_chassis_collider->get_local_offset();
+		m_chassis_collider->setup_simple(p_extents, offset);
+	}
+	Vector3 get_chassis_box_extents() const { return m_chassis_collider->get_half_extents(); }
+	
+	void set_chassis_box_offset(const Vector3& p_offset) {
+		Vector3 extents = m_chassis_collider->get_half_extents();
+		m_chassis_collider->setup_simple(extents, p_offset);
+	}
+	Vector3 get_chassis_box_offset() const { return m_chassis_collider->get_local_offset(); }
+
+	// Debug Accessors
+	int get_dbg_ray_count() const { return 2; }
+	Vector3 get_dbg_ray_start(int p_index) const { return (p_index >= 0 && p_index < 2) ? m_dbg_ray_start[p_index] : Vector3(); }
+	Vector3 get_dbg_ray_end(int p_index) const { return (p_index >= 0 && p_index < 2) ? m_dbg_ray_end[p_index] : Vector3(); }
+	Vector3 get_dbg_ray_hit(int p_index) const { return (p_index >= 0 && p_index < 2) ? m_dbg_ray_hit[p_index] : Vector3(); }
+	Vector3 get_dbg_ray_normal(int p_index) const { return (p_index >= 0 && p_index < 2) ? m_dbg_ray_normal[p_index] : Vector3(); }
+	bool get_dbg_ray_found(int p_index) const { return (p_index >= 0 && p_index < 2) ? m_dbg_ray_found[p_index] : false; }
 
   	void step(double p_delta) override;
 

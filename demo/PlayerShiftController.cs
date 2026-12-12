@@ -6,29 +6,27 @@ public sealed class PlayerShiftController : ShiftController
 
     public static PlayerShiftController CreateSequential()
     {
-        var c = new PlayerShiftController("SEQUENTIAL")
+        return new PlayerShiftController("SEQUENTIAL")
         {
-            ShiftDuration = 0.05f,             // 50 ms — dog engagement, very fast
+            ShiftDuration = 0.05f,
             Cooldown = 0.1f,
-            ShiftThrottleMultiplier = 1.0f,    // no throttle cut — driver stays on it
-            ClutchMinimum = 0.4f               // partial drop — barely interrupts torque
+            ShiftThrottleMultiplier = 1.0f,
+            ClutchMinimum = 0.4f
         };
-        return c;
     }
 
     public static PlayerShiftController CreateManual()
     {
-        var c = new PlayerShiftController("MANUAL")
+        return new PlayerShiftController("MANUAL")
         {
-            ShiftDuration = 0.3f,              // 300 ms — driver lifts foot, shifts, reapplies
+            ShiftDuration = 0.3f,
             Cooldown = 0.3f,
-            ShiftThrottleMultiplier = 0.0f,    // full lift — this is what kills boost
-            ClutchMinimum = 0.0f               // fully open clutch
+            ShiftThrottleMultiplier = 0.0f,
+            ClutchMinimum = 0.0f
         };
-        return c;
     }
 
-    public override float Update(double delta, float player_throttle)
+    public override float Update(double delta, float player_throttle, float player_brake, float current_speed)
         => AdvanceShift(delta, player_throttle);
 
     public override void OnShiftUp()   => BeginShift(GetGear() + 1);

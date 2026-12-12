@@ -11,10 +11,11 @@ private:
     Ref<EngineBase> m_engine;
 
     // Gearbox
-    float m_forward_ratios[6] = {3.5f, 2.1f, 1.4f, 1.0f, 0.75f, 0.5f};
+    float m_forward_ratios[6] = {3.5f, 2.1f, 1.4f, 1.0f, 0.75f, 0.6f};
     float m_reverse_ratio     = 3.5f;
     float m_final_drive       = 3.7f;
     float m_efficiency        = 0.9f;
+    float m_diff_lock         = 0.0f; // 0.0 = Open Diff, 1.0 = Locked Spool
 
 protected:
     static void _bind_methods();
@@ -52,4 +53,7 @@ public:
     float get_final_drive() const;
     void set_efficiency(float p_eff);
     float get_efficiency() const;
+
+    void set_diff_lock(float p_lock) { m_diff_lock = CLAMP(p_lock, 0.0f, 1.0f); }
+    float get_diff_lock() const { return m_diff_lock; }
 };

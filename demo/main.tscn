@@ -456,23 +456,22 @@ size = Vector2(10, 1000)
 
 [node name="main" type="Node3D"]
 script = ExtResource("1_lquwl")
-F1Mass = 800.0
-F1Friction = 7.0
-F1AeroBalance = 0.1
-F1DownforceCoefficient = 5.0
-F1DragCoefficient = 0.4
+F1Mass = 1200.0
+F1Friction = 1.5
+F1AeroBalance = 0.0
+F1DownforceCoefficient = 0.9
+F1DragCoefficient = 0.8
 F1FrontalArea = 2.0
 F1InitialTireTemp = 30.0
-F1CamberFront = -0.1
+F1CamberFront = -0.2
 F1CamberRear = -0.1
-F1ToeFront = -0.05
+F1ToeFront = -0.1
 F1AckermannFactor = 0.9
-F1ArbFront = 10000.0
-F1ArbRear = 10000.0
-F1DriveLayout = 1
+F1ArbFront = 100000.0
+F1ArbRear = 100000.0
+F1DriveLayout = 2
 UseAdvancedDrivetrain = true
 UsePhenomenologicalEngine = true
-ShiftMode = 1
 UpShiftRPM = 7000.0
 ThrottleRampRate = 2.0
 BrakeRampRate = 9.0
@@ -519,7 +518,7 @@ mesh = SubResource("PrismMesh_1bvp3")
 shape = SubResource("ConcavePolygonShape3D_lquwl")
 
 [node name="MeshInstance3D3" type="MeshInstance3D" parent="ramp"]
-transform = Transform3D(-0.0938303, 0, -0.995588, 0, 1, 0, 0.995588, 0, -0.0938303, 9.71986, 0.762772, -156.643)
+transform = Transform3D(0.0955156, 0, 0.995428, 0, 1, 0, -0.995428, 0, 0.0955156, 3.91195, 0.762772, -324.976)
 mesh = SubResource("PrismMesh_1bvp3")
 
 [node name="StaticBody3D" type="StaticBody3D" parent="ramp/MeshInstance3D3"]
@@ -539,13 +538,15 @@ mesh = SubResource("SphereMesh_1bvp3")
 surface_material_override/0 = SubResource("StandardMaterial3D_lquwl")
 
 [node name="CarVisual" type="Node3D" parent="."]
-transform = Transform3D(-4.37114e-08, 0, 1, 0, 1, 0, -1, 0, -4.37114e-08, -5.09671, 10.8106, 1.78818)
+transform = Transform3D(0.999155, 0, -0.0411083, 0, 1, 0, 0.0411083, 0, 0.999155, 0, 0, 0)
 script = ExtResource("4_1bvp3")
 TrackWidth = 1.6
 RideHeight = 0.0
 WheelRadius = 0.28
-SuspensionTravel = 0.5
+SuspensionTravel = 0.2
 CgOffsetX = 0.34
+BoxHalfExtents = Vector3(2, 0.25, 0.7)
+BoxOffset = Vector3(-0.5, 0, 0)
 
 [node name="F1_Model" type="MeshInstance3D" parent="CarVisual"]
 physics_interpolation_mode = 1

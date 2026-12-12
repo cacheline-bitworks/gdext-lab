@@ -1,9 +1,12 @@
 #pragma once
 
 #include <godot_cpp/variant/vector3.hpp>
+#include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
 
 #include "vehicle_body.h"
 #include "tire_model.h"
+#include "chassis_collider.h"
+#include <vector>
 
 
 using namespace godot;
@@ -31,6 +34,20 @@ class VehicleBodyT1 : public VehicleBody {
 	Ref<TireModel> m_front_tire;
 	Ref<TireModel> m_rear_tire;
 
+	// Chassis Collider
+	Ref<ChassisCollider> m_chassis_collider;
+	std::vector<ChassisContact> m_frame_contacts;
+
+	// -- SINGLE RAYCAST HOVER --
+	Ref<PhysicsRayQueryParameters3D> m_center_ray;
+	
+	// Debug Data
+	Vector3 m_dbg_ray_start = Vector3();
+	Vector3 m_dbg_ray_end = Vector3();
+	Vector3 m_dbg_ray_hit = Vector3();
+	Vector3 m_dbg_ray_normal = Vector3();
+	bool m_dbg_ray_found = false;
+
 protected:
 	static void _bind_methods();
 
@@ -41,11 +58,29 @@ public:
 	float get_yaw_rate() const;
 	float get_speed() const;
 	Vector3 get_velocity() const;
+	float get_corner_compression(int p_index) const { return 0.0f; }
+
 
 	// Tire selection
 	int get_corner_count() const override { return 2; }
 	void set_corner_tire(int p_index, const Ref<TireModel> &p_tire) override;
 	Ref<TireModel> get_corner_tire(int p_index) const override;
 
+	// Debug Accessors
+	int get_dbg_ray_count() const { return 1; }
+	Vector3 get_dbg_ray_start(int p_index) const { return (p_index == 0) ? m_dbg_ray_start : Vector3(); }
+	Vector3 get_dbg_ray_end(int p_index) const { return (p_index == 0) ? m_dbg_ray_end : Vector3(); }
+	Vector3 get_dbg_ray_hit(int p_index) const { return (p_index == 0) ? m_dbg_ray_hit : Vector3(); }
+	Vector3 get_dbg_ray_normal(int p_index) const { return (p_index == 0) ? m_dbg_ray_normal : Vector3(); }
+	bool get_dbg_ray_found(int p_index) const { return (p_index == 0) ? m_dbg_ray_found : false; }
+
+
 	void step(double p_delta) override;
+
+	// Reset yaw/yaw_rate. Base class reset() clears velocity and
+	// wheel omegas but does not know about tier-specific orientation
+	// state. Without this override, respawning a spun car leaves it
+	// pointing at whatever angle it was at when it died and still
+	// spinning. T2a/T2b/T2c all override reset() for the same reason.
+	void reset() override;
 };

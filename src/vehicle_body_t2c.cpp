@@ -18,6 +18,13 @@ constexpr float AIR_DENSITY = 1.225f;
 // Body frame: X forward, Y up, Z right
 
 VehicleBodyT2c::VehicleBodyT2c() {
+	m_chassis_collider.instantiate();
+	// Box size: Length = wheelbase + 0.6, Height = 0.8, Width = track + 0.2
+	Vector3 half_extents((m_wheel_base + 0.6f) * 0.5f, 0.4f, (m_track_width + 0.2f) * 0.5f);
+	// Offset: Center of the box is halfway between axles, slightly below the CG
+	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.1f, 0.0f);
+	m_chassis_collider->setup(half_extents, box_offset);
+
 	// Default tires: V2 at all four corners.
 	for (int i = 0; i < 4; i++) {
 		Ref<TireModelV2> v2;
@@ -25,10 +32,12 @@ VehicleBodyT2c::VehicleBodyT2c() {
 		m_tires[i] = v2;
 	}
 
-	// One cached ray query per corner — zero per-frame allocation.
+	// One cached ray query per corner.
 	for (int i = 0; i < 4; i++) {
 		m_ray_queries[i].instantiate();
-		m_ray_queries[i]->set_collision_mask(1);
+		m_ray_queries[i]->set_collision_mask(1 | 2); // Layer 1 (Walls) + Layer 2 (Ramps)
+		m_ray_queries[i]->set_collide_with_bodies(true);
+		m_ray_queries[i]->set_collide_with_areas(false);
 	}
 	m_position.y = m_wheel_radius + m_suspension_travel - m_suspension_mounts[0].y;
 }
@@ -67,6 +76,26 @@ void VehicleBodyT2c::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_corner_tire", "index"), &VehicleBodyT2c::get_corner_tire);
 
 	ClassDB::bind_method(D_METHOD("get_wheel_mount_position", "index"), &VehicleBodyT2c::get_wheel_mount_position);
+
+	ClassDB::bind_method(D_METHOD("set_chassis_box_extents", "extents"), &VehicleBodyT2c::set_chassis_box_extents);
+	ClassDB::bind_method(D_METHOD("get_chassis_box_extents"), &VehicleBodyT2c::get_chassis_box_extents);
+	ClassDB::bind_method(D_METHOD("set_chassis_box_offset", "offset"), &VehicleBodyT2c::set_chassis_box_offset);
+	ClassDB::bind_method(D_METHOD("get_chassis_box_offset"), &VehicleBodyT2c::get_chassis_box_offset);
+
+	ClassDB::bind_method(D_METHOD("set_chassis_friction", "value"), &VehicleBodyT2c::set_chassis_friction);
+	ClassDB::bind_method(D_METHOD("get_chassis_friction"), &VehicleBodyT2c::get_chassis_friction);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "chassis_friction"), "set_chassis_friction", "get_chassis_friction");
+
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "chassis_box_extents"), "set_chassis_box_extents", "get_chassis_box_extents");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "chassis_box_offset"), "set_chassis_box_offset", "get_chassis_box_offset");
+
+    ClassDB::bind_method(D_METHOD("get_dbg_ray_start", "index"), &VehicleBodyT2c::get_dbg_ray_start);
+	ClassDB::bind_method(D_METHOD("get_dbg_ray_end", "index"), &VehicleBodyT2c::get_dbg_ray_end);
+	ClassDB::bind_method(D_METHOD("get_dbg_ray_hit", "index"), &VehicleBodyT2c::get_dbg_ray_hit);
+	ClassDB::bind_method(D_METHOD("get_dbg_ray_normal", "index"), &VehicleBodyT2c::get_dbg_ray_normal);
+	ClassDB::bind_method(D_METHOD("get_dbg_ray_found", "index"), &VehicleBodyT2c::get_dbg_ray_found);
+	ClassDB::bind_method(D_METHOD("get_physics_dt"), &VehicleBodyT2c::get_physics_dt);
+
 }
 
 // 
@@ -161,6 +190,28 @@ float VehicleBodyT2c::corner_steer_angle(int p_corner_index, float p_base_steer)
 float VehicleBodyT2c::corner_camber_angle(int) const {
 	return 0.0f;
 }
+void VehicleBodyT2c::set_chassis_box_extents(const Vector3& p_extents) {
+	Vector3 offset = m_chassis_collider->get_local_offset();
+	m_chassis_collider->setup(p_extents, offset);
+}
+void VehicleBodyT2c::set_chassis_box_offset(const Vector3& p_offset) {
+	Vector3 extents = m_chassis_collider->get_half_extents();
+	m_chassis_collider->setup(extents, p_offset);
+}
+Vector3 VehicleBodyT2c::get_chassis_box_extents() const {
+	return m_chassis_collider->get_half_extents();
+}
+Vector3 VehicleBodyT2c::get_chassis_box_offset() const {
+	return m_chassis_collider->get_local_offset();
+}
+
+void VehicleBodyT2c::set_chassis_friction(float p_val) {
+	if (std::isnan(p_val)) return;
+	m_chassis_friction = CLAMP(p_val, 0.0f, 2.0f);
+}
+float VehicleBodyT2c::get_chassis_friction() const {
+	return m_chassis_friction;
+}
 
 // 
 // The physics step
@@ -168,12 +219,13 @@ float VehicleBodyT2c::corner_camber_angle(int) const {
 void VehicleBodyT2c::step(double p_delta) {
 	const float dt = (float)p_delta;
 	if (dt <= 0.0f) return;
+	m_last_dt = dt;
 
 	// Refresh derived inertias every step. Cheap (6 multiplies), and
 	// immune to setter call order — the frontend sets mounts/track AFTER
 	// set_wheel_base, which is what used to trigger this.
 	update_derived_inertias();
-    // --- NEAR-REST REGIME ---
+    // --- NEAR-REST REGIME --
 	// Below 5 km/h (1.4 m/s) with no throttle (or fully stopped), fade all
 	// dynamic forces to zero. This eliminates tire-model jitter, damper
 	// flip-flop at zero crossing, and phantom steering forces from the
@@ -189,16 +241,17 @@ void VehicleBodyT2c::step(double p_delta) {
 
 		const float max_travel = m_suspension_travel;
 
-	// --- Drivetrain Step (Once per frame) ---
+	// --- Drivetrain Step (Once per frame) --
 	std::array<float, 4> wheel_rpms;
 	for (int i = 0; i < 4; i++) {
 		wheel_rpms[i] = m_omega[i] * RPM_PER_RAD_S;
 	}
-	const DrivetrainResult dr = m_drivetrain->step(wheel_rpms, m_throttle, dt);
+    const DrivetrainResult dr = m_drivetrain->step(wheel_rpms, m_throttle, dt);
 
+	// --- Chassis Collision Query (Once per frame) --
+	m_chassis_collider->query_world(m_space_rid, m_chassis_rid, m_position, m_orientation, m_velocity, dt, m_frame_contacts);
 
-
-	// --- Aero forces (computed once per tick; applied per substep) ---
+	// --- Aero forces (computed once per tick; applied per substep) --
 	const float speed_sq = m_velocity.length_squared();
 	Vector3 drag_force_world(0.0f, 0.0f, 0.0f);
 	float downforce_front = 0.0f;
@@ -214,7 +267,7 @@ void VehicleBodyT2c::step(double p_delta) {
 		downforce_rear = total_downforce * (1.0f - m_aero_balance);
 	}
 
-	// --- Steering (once per tick; rest-blended) ---
+	// --- Steering (once per tick; rest-blended) --
 	const float steer_angle = m_steer_input * m_max_steer_angle;
 	float corner_steer[4];
 	for (int i = 0; i < 4; i++) {
@@ -246,11 +299,16 @@ void VehicleBodyT2c::step(double p_delta) {
 		c_bump[i] = configs[i]->damper_bump * damper_scale;
 		c_rebound[i] = configs[i]->damper_rebound * damper_scale;
 	}
-
-	const float cast_start = 2.0f;
-	const float cast_range = cast_start + m_wheel_radius + max_travel + 0.5f;
+	   
+	// --- 3-RAY SPEED-SCALED SUSPENSION --
 	const Vector3 down_dir = m_orientation.xform(Vector3(0, -1, 0));
-	const float sweep_extra = Vector2(m_velocity.x, m_velocity.z).length() * dt;
+	const Vector3 fwd_dir = m_orientation.xform(Vector3(1, 0, 0));
+
+	// Calculate look-ahead based on speed. At 36 m/s (130 km/h), it looks 1.44m ahead.
+	// Capped at 2.0m so it doesn't see ramps in the next area code.
+	const float h_speed_current = Vector2(m_velocity.x, m_velocity.z).length();
+	float look_ahead = m_wheel_radius + (h_speed_current * 0.04f);
+	if (look_ahead > 2.0f) look_ahead = 2.0f;
 
 	const Vector3 omega_world_pre = m_orientation.xform(m_angular_velocity);
 
@@ -261,13 +319,9 @@ void VehicleBodyT2c::step(double p_delta) {
 		Vector3 normal;
 	};
 	CornerContact cc[4];
-	WheelOutput tire_out[4];
 
 	for (int i = 0; i < 4; i++) {
 		const Vector3 body_c = m_suspension_mounts[i];
-		// Cast at the AXLE position (geometry-derived), not the mount —
-		// moments already use axles, so wheelbase/track changes now
-		// propagate to the cast positions too.
 		const float axle_x = (i < 2) ? m_cg_to_front : -m_cg_to_rear;
 		const float axle_z = (i == 0 || i == 2) ? -m_track_width * 0.5f : m_track_width * 0.5f;
 		const Vector3 cast_corner = m_position + m_orientation.xform(Vector3(axle_x, body_c.y, axle_z));
@@ -277,66 +331,111 @@ void VehicleBodyT2c::step(double p_delta) {
 		cc[i].contact_world = cast_corner;
 		cc[i].normal = m_orientation.xform(Vector3(0, 1, 0));
 
-		if (m_space_rid.is_valid()) {
-			m_ray_queries[i]->set_from(cast_corner - down_dir * cast_start);
-			m_ray_queries[i]->set_to(cast_corner - down_dir * cast_start
-					+ down_dir * (cast_range + sweep_extra));
-			TypedArray<RID> exclude;
-			exclude.append(m_chassis_rid);
-			m_ray_queries[i]->set_exclude(exclude);
+		float best_dist = 1000.0f;
+		Vector3 best_hit_pos = cast_corner;
+		Vector3 best_hit_normal = cc[i].normal;
+		float best_raw_comp = -1000.0f;
 
-			const Dictionary hit = PhysicsServer3D::get_singleton()
-					->space_get_direct_state(m_space_rid)
-					->intersect_ray(m_ray_queries[i]);
+		// Offsets: the front (look-ahead), Center (0), Rear (-wheel_radius)
+		const float ray_offsets[3] = { look_ahead, 0.0f, -m_wheel_radius };
 
-			if (hit.size() > 0) {
-				const Vector3 hit_pos = hit["position"];
-				const Vector3 hit_normal = ((Vector3)hit["normal"]).normalized();
-				const float d = down_dir.dot(hit_pos - (cast_corner - down_dir * cast_start));
+		for (int r = 0; r < 3; r++) {
+			const Vector3 ray_origin = cast_corner + fwd_dir * ray_offsets[r];
+			
+			// TILTED RAY :
+			// The center (r=1) and rear (r=2) rays cast straight down to keep the car planted.
+			// The front ray (r=0) casts diagonally forward and down to detect steep ramps 
+			// without this the bumper hits them.
+			Vector3 ray_dir = down_dir;
+			if (r == 0) {
+				ray_dir = (down_dir + fwd_dir * 0.75f).normalized(); 
+			}
 
-				//  COMPRESSION MATH
-				// The corner's height above the hit point is (d - cast_start).
-				const float corner_above_ground = d - cast_start;
+			const Vector3 ray_start = ray_origin - down_dir * 2.0f;
+			// Make the ray longer so the tilted front ray reaches the ground
+			const Vector3 ray_end = ray_origin + ray_dir * (m_wheel_radius + max_travel + 4.0f);
+
+			if (m_space_rid.is_valid()) {
+				m_ray_queries[i]->set_from(ray_start);
+				m_ray_queries[i]->set_to(ray_end);
 				
-				// Suspension compression = (Max Extension) - (Current Extension)
-				const float raw_comp = (m_wheel_radius + max_travel) - corner_above_ground;
+				TypedArray<RID> exclude;
+				exclude.append(m_chassis_rid);
+				m_ray_queries[i]->set_exclude(exclude);
 
-				const float tol = max_travel * 0.05f; // was a fixed 0.01
-				if (raw_comp >= -tol) {
-					cc[i].on_ground = true;
-					cc[i].contact_world = hit_pos;
-					cc[i].normal = hit_normal;
-					cc[i].deep = (d < m_wheel_radius * 0.5f);
+				const Dictionary hit = PhysicsServer3D::get_singleton()
+						->space_get_direct_state(m_space_rid)
+						->intersect_ray(m_ray_queries[i]);
 
-					// Re-sync compression state (snap kills drift; kinematic
-					// evolution between syncs happens per substep below).
-					m_comp_state[i] = CLAMP(raw_comp, 0.0f, max_travel);
+				int dbg_idx = i * 3 + r;
+				m_dbg_ray_start[dbg_idx] = ray_start;
+				m_dbg_ray_end[dbg_idx] = ray_end;
+				m_dbg_ray_found[dbg_idx] = false;
 
-					// Rate-limited normal smoothing (120 deg/s) — kills
-					// trimesh facet-boundary flicker without lagging real
-					// slope changes.
-					Vector3 n = hit_normal;
-					if (n.dot(-down_dir) < 0.0f) n = -n;
-					const float max_step = Math::deg_to_rad(120.0f) * dt;
-					const float ang = m_smoothed_normal[i].angle_to(n);
-					m_smoothed_normal[i] = (ang <= max_step || ang < 1e-5f)
-							? n : m_smoothed_normal[i].slerp(n, max_step / ang).normalized();
+				if (hit.size() > 0) {
+					Vector3 hit_normal = ((Vector3)hit["normal"]).normalized();
+					
+				// SLOPE LIMIT (cos 84 deg): Reject only true vertical walls.
+				// This allows the raycast to climb steep ramps (up to 84 degrees) 
+				// and do the heavy lifting before the chassis has to intervene.
+				// although it doesn't seems to be working as intended
+				//
+				if (hit_normal.dot(Vector3(0.0f, 1.0f, 0.0f)) >= 0.1f) {
+						Vector3 hit_pos = hit["position"];
+						
+						m_dbg_ray_end[dbg_idx] = hit_pos;
+						m_dbg_ray_found[dbg_idx] = true;
+						m_dbg_ray_hit[dbg_idx] = hit_pos;
+						m_dbg_ray_normal[dbg_idx] = hit_normal;
 
-					// Landing energy budget: constant force that dissipates
-					// the corner's vertical KE over 0.8*travel. Physically
-					// the right force — and it can never launch the car.
-					const Vector3 r_pre = m_orientation.xform(Vector3(axle_x, body_c.y, axle_z));
-					const Vector3 cv_pre = m_velocity + omega_world_pre.cross(r_pre);
-					const float v_close = -cv_pre.dot(m_smoothed_normal[i]);
-					if (m_airborne[i] && v_close > 3.0f) {
-						m_landing_cap[i] = (0.25f * m_mass * v_close * v_close)
-								/ (2.0f * 0.8f * max_travel);
+						// Distance from the WHEEL CENTER to the ground, along the down axis.
+						float dist = (hit_pos - cast_corner).dot(down_dir);
+						
+						// We want the highest ground (smallest distance to the wheel).
+						if (dist < best_dist) {
+							best_dist = dist;
+							best_hit_pos = hit_pos;
+							best_hit_normal = hit_normal;
+							best_raw_comp = (m_wheel_radius + max_travel) - dist;
+						}
 					}
-					m_airborne[i] = false;
 				}
 			}
 		}
-		if (!cc[i].on_ground) {
+
+		// --- Commit --
+		if (best_raw_comp >= -0.05f) {
+			cc[i].on_ground = true;
+			
+			// Project the contact point back under the wheel. 
+			// This prevents the car from spinning when the front ray hits a ramp far away.
+			Vector3 projected_hit = best_hit_pos;
+			projected_hit.x = cast_corner.x;
+			projected_hit.z = cast_corner.z;
+			
+			cc[i].contact_world = projected_hit;
+			cc[i].normal = best_hit_normal;
+			cc[i].deep = (best_raw_comp > m_wheel_radius * 0.75f);
+
+			m_comp_state[i] = CLAMP(best_raw_comp, 0.0f, max_travel);
+
+			Vector3 n = best_hit_normal;
+			if (n.dot(-down_dir) < 0.0f) n = -n;
+			const float max_step = Math::deg_to_rad(120.0f) * dt;
+			const float ang = m_smoothed_normal[i].angle_to(n);
+			m_smoothed_normal[i] = (ang <= max_step || ang < 1e-5f)
+					? n : m_smoothed_normal[i].slerp(n, max_step / ang).normalized();
+
+			// Landing energy budget
+			const Vector3 r_pre = m_orientation.xform(Vector3(axle_x, body_c.y, axle_z));
+			const Vector3 cv_pre = m_velocity + omega_world_pre.cross(r_pre);
+			const float v_close = -cv_pre.dot(m_smoothed_normal[i]);
+			if (m_airborne[i] && v_close > 3.0f) {
+				m_landing_cap[i] = (0.25f * m_mass * v_close * v_close) / (2.0f * 0.8f * max_travel);
+			}
+			m_airborne[i] = false;
+
+		} else {
 			m_airborne[i] = true;
 			m_landing_cap[i] = 0.0f;
 			m_prev_susp_force[i] = 0.0f;
@@ -346,50 +445,17 @@ void VehicleBodyT2c::step(double p_delta) {
 		m_corner_compressions[i] = m_comp_state[i];
 		m_wheel_world_positions[i] = cc[i].on_ground
 				? cc[i].contact_world + cc[i].normal * m_wheel_radius
-				: cast_corner + down_dir * max_travel;
+				: cast_corner;
 
-		// Rest bypass: stateful tires (V4) still advance once per tick.
 		if (rest_blend < 0.02f && m_tires[i].is_valid()) {
 			m_tires[i]->idle_step(dt);
 		}
-	}	
-		// --- BELLY RAY (Anti-Sinking), once per tick ---
-	// Damped + mass-scaled (was a pure undamped constant-stiffness spring —
-	// a second oscillator that injected energy on hard compression and
-	// felt different for every vehicle mass).
-	float belly_push = 0.0f;
-	if (m_space_rid.is_valid()) {
-		Vector3 ray_start = m_position;
-		Vector3 ray_end = m_position + Vector3(0, -1.0f, 0);
-		Ref<PhysicsRayQueryParameters3D> b_query = PhysicsRayQueryParameters3D::create(ray_start, ray_end);
-		b_query->set_collision_mask(1);
-
-		if (m_chassis_rid.is_valid()) {
-			TypedArray<RID> exclude;
-			exclude.append(m_chassis_rid);
-			b_query->set_exclude(exclude);
-		}
-
-		Dictionary b_result = PhysicsServer3D::get_singleton()->space_get_direct_state(m_space_rid)->intersect_ray(b_query);
-		if (b_result.size() > 0) {
-			const Vector3 hit_pos = b_result["position"];
-			const float prev_dist = m_prev_belly_dist; // read BEFORE overwrite
-			const float dist = m_position.y - hit_pos.y;
-			m_prev_belly_dist = dist;
-			if (dist < 0.2f) {
-				const float k_belly = 20000.0f * (m_mass / 800.0f);
-				const float c_belly = 0.4f * std::sqrt(k_belly * m_mass);
-				const float pen_rate = (prev_dist - dist) / dt; // + = separating
-				const float max_push = m_mass * GRAVITY * 1.2f;
-				belly_push = Math::clamp(k_belly * (0.2f - dist) - c_belly * pen_rate, 0.0f, max_push);
-			}
-		}
 	}
-
+	
 	const Vector3 car_up = m_orientation.xform(Vector3(0, 1, 0));
 	const bool is_flipped = car_up.y < 0.0f;
 
-	// --- FIXED-RATE SUBSTEPS ---
+	// --- FIXED-RATE SUBSTEPS --
 	// Suspension natural frequency is ~15.8 rad/s (mass-invariant thanks
 	// to the spring scaling). Semi-implicit Euler needs w*dt < 2, so the
 	// scheduler's 5 Hz LOD floor was UNSTABLE (w*dt = 3.2 — growing
@@ -404,7 +470,7 @@ void VehicleBodyT2c::step(double p_delta) {
 	for (int s = 0; s < sub_count; s++) {
 		Vector3 total_force_world(0.0f, -m_mass * GRAVITY, 0.0f);
 		total_force_world += drag_force_world;
-		total_force_world.y += belly_push;
+		
 		Vector3 total_torque_world(0.0f, 0.0f, 0.0f);
 
 		const Vector3 omega_world = m_orientation.xform(m_angular_velocity);
@@ -422,7 +488,7 @@ void VehicleBodyT2c::step(double p_delta) {
 			const float v_n = corner_vel_world.dot(cc[i].normal); // + = extending
 			const float rate = -v_n;                            // + = compressing
 
-			// --- Suspension force (from the compression STATE) ---
+			// --- Suspension force (from the compression STATE) --
 			float suspension_f = 0.0f;
 			float corner_downforce = 0.0f;
 			if (cc[i].on_ground && !is_flipped) {
@@ -441,7 +507,7 @@ void VehicleBodyT2c::step(double p_delta) {
 				}
 
 				// Smooth damper blow-off (tanh) — same 6x static saturation
-				// point as the old hard clamp, but no derivative wall.
+				// point as the genesis clamp, but no derivative wall.
 				const float c = (rate > 0.0f) ? c_bump[i] : c_rebound[i];
                 const float max_damper_force = static_corner_load[i] * 6.0f;
                 // CORRECTED SIGN: damper adds force when compressing, subtracts when extending.
@@ -479,9 +545,15 @@ void VehicleBodyT2c::step(double p_delta) {
 				m_prev_susp_force[i] = 0.0f;
 			}
 
+			// Moment arm to the CONTACT PATCH, not the mount: on a slope the
+			// patch sits forward of the axle, and mount-arm force
+			// under-rotates the body into the hill 
+			//
+			const Vector3 r_contact = cc[i].contact_world - m_position;
+
 			const Vector3 suspension_force_world = cc[i].normal * suspension_f;
 			total_force_world += suspension_force_world;
-			total_torque_world += r.cross(suspension_force_world);
+			total_torque_world += r_contact.cross(suspension_force_world);
 
 			if (corner_downforce > 0.0f) {
 				const Vector3 downforce_world = local_down * corner_downforce;
@@ -489,9 +561,46 @@ void VehicleBodyT2c::step(double p_delta) {
 				total_torque_world += r.cross(downforce_world);
 			}
 
-			const Vector3 r_contact = cc[i].contact_world - m_position;
 			const Vector3 contact_vel_world = m_velocity + omega_world.cross(r_contact);
 			const Vector3 contact_vel_body = m_orientation.inverse().xform(contact_vel_world);
+
+		   			// --- ABS & TCS MODULATION --
+			float mod_drive_torque = drive_per_wheel[i];
+			float mod_brake_torque = brake_per_wheel[i];
+
+			// Signed slip: positive means wheel is spinning faster than
+			// the vehicle IN THE DIRECTION OF TRAVEL. The tire model's
+			// slip is forward-referenced, so in reverse (vx_body < 0)
+			// the raw sign is inverted relative to drive direction.
+			// Without this flip:
+			//   reverse acceleration → negative slip → ABS fires (no
+			//     effect, TCS misses → free wheelspin)
+			//   reverse braking → positive slip → TCS fires (no effect,
+			//     ABS misses → wheel lockup)
+			// Flip so TCS always handles drive-slip and ABS always
+			// handles brake-slip, regardless of travel direction.
+			float prev_slip = m_wheel_outputs[i].slip_ratio;
+			if (contact_vel_body.x < 0.0f) prev_slip = -prev_slip;
+
+			// Gain 15 (was 5). See comment below on equilibrium slip —
+			// at gain 5 the TCS equilibrium sat at slip ~0.30 (past
+			// peak grip). At gain 15 it sits near ~0.19, much closer to
+			// peak. Higher gain = tighter tracking of target slip, but
+			// too high oscillates. 15 is a reasonable AI-tier compromise.
+			constexpr float TCS_GAIN = 15.0f;
+			constexpr float ABS_GAIN = 15.0f;
+
+			if (m_tcs_enabled && prev_slip > m_tcs_slip_threshold) {
+				const float slip_excess = prev_slip - m_tcs_slip_threshold;
+				const float reduction = Math::clamp(1.0f - (slip_excess * TCS_GAIN), 0.1f, 1.0f);
+				mod_drive_torque *= reduction;
+			}
+
+			if (m_abs_enbabled && prev_slip < -m_abs_slip_threshold) {
+				const float slip_excess = -prev_slip - m_abs_slip_threshold;
+				const float reduction = Math::clamp(1.0f - (slip_excess * ABS_GAIN), 0.1f, 1.0f);
+				mod_brake_torque *= reduction;
+			}
 
 			WheelInput in;
 			in.dt = sub_dt;
@@ -499,8 +608,8 @@ void VehicleBodyT2c::step(double p_delta) {
 			in.camber_angle = corner_camber_angle(i);
 			in.angular_velocity = m_omega[i];
 			in.friction_coefficient = m_base_friction;
-			in.torque = drive_per_wheel[i];
-			in.brake_torque = brake_per_wheel[i];
+			in.torque = mod_drive_torque;
+			in.brake_torque = mod_brake_torque;
 			in.vertical_load = suspension_f + corner_downforce;
 			in.wheel_radius = m_wheel_radius;
 			in.velocity_longitudinal = contact_vel_body.x;
@@ -508,11 +617,17 @@ void VehicleBodyT2c::step(double p_delta) {
 
 			WheelOutput tire_out;
 			if (rest_blend < 0.02f) {
-				tire_out = WheelOutput(); // idle_step already ran in PASS 1
+				tire_out = WheelOutput();
 			} else {
 				tire_out = m_tires[i]->step(in);
 			}
 			m_wheel_outputs[i] = tire_out;
+
+			// --- WHEEL SPIN INTEGRATION (Moved inside the loop for ABS/TCS) --
+			if (!cc[i].on_ground) {
+				m_omega[i] *= std::exp(-1.5f * sub_dt);
+			}
+			integrate_wheel_spin(i, tire_out.force_x, mod_drive_torque, mod_brake_torque, sub_dt, 1.0f);	
 
 			const float cs = std::cos(corner_steer[i]);
 			const float ss = std::sin(corner_steer[i]);
@@ -537,11 +652,21 @@ void VehicleBodyT2c::step(double p_delta) {
 			m_corner_loads[i] = suspension_f + corner_downforce;
 		}
 
-		// --- Linear integration (per substep) ---
+		// --- Linear integration (per substep) --
 		m_velocity += (total_force_world / m_mass) * sub_dt;
+
+		// --- Chassis Collision Resolution (velocity impulses only, per substep) --
+		if (!m_frame_contacts.empty()) {
+			m_chassis_collider->resolve_contacts(
+				m_frame_contacts, m_velocity, m_angular_velocity,
+				m_position, m_orientation,
+				m_mass, inverse_inertia(), m_chassis_friction
+			);
+		}
+
 		m_position += m_velocity * sub_dt;
 
-		// --- Angular integration (per substep) ---
+		// --- Angular integration (per substep) --
 		const Vector3 torque_body_raw = m_orientation.inverse().xform(total_torque_world);
 		const float yaw_damping = -m_angular_velocity.y * 300.0f;
 		const Vector3 damping_torque(0.0f, yaw_damping, 0.0f);
@@ -561,7 +686,7 @@ void VehicleBodyT2c::step(double p_delta) {
 		);
 		m_angular_velocity += domega * sub_dt;
 
-		// --- Quaternion integration (per substep) ---
+		// --- Quaternion integration (per substep) --
 		const Vector3 delta_rot = m_angular_velocity * sub_dt;
 		const float angle = delta_rot.length();
 		if (angle > 1e-6f) {
@@ -570,17 +695,25 @@ void VehicleBodyT2c::step(double p_delta) {
 			m_orientation = (m_orientation * dq).normalized();
 		}
 
-		// --- Wheel spin (per substep) ---
-		for (int i = 0; i < 4; i++) {
-			// Airborne wheel-speed decay: without it, wheels spun up in
-			// mid-air land at full slip and spike the tire force on
-			// touchdown (the tire half of ramp launches).
-			if (!cc[i].on_ground) {
-				m_omega[i] *= std::exp(-1.5f * sub_dt);
-			}
-			integrate_wheel_spin(i, m_wheel_outputs[i].force_x,
-					drive_per_wheel[i], brake_per_wheel[i], sub_dt, 1.0f);
-		}
+		// --- Wheel spin is integrated inside the corner loop above,
+		// using TCS/ABS-modulated torques. DO NOT integrate again here.
+		// The previous version had a second integration with RAW
+		// drive_per_wheel[i] / brake_per_wheel[i], which overwrote the
+		// TCS/ABS effect. On RWD and FWD this produced perpetual wheelspin
+		// (TCS fired but the second integration restored full torque),
+		// making those layouts unable to launch while AWD masked the bug
+		// because all four wheels had grip margin. Also, the airborne
+		// omega decay was applied twice per substep, doubling its rate
+	}
+
+	// --- Positional correction: ONCE per frame, never per substep --
+	if (!m_frame_contacts.empty()) {
+		// Increased max push from 0.05f to 0.5f. If we hit a ramp hard and sink in,
+		// 5cm isn't enough to dig us out. 50cm guarantees we pop out instantly 
+		// without waiting for the physics engine to fight it frame by frame.
+		m_chassis_collider->apply_positional_correction(
+			m_frame_contacts, m_position, 0.2f, 0.01f, 0.5f
+		);
 	}
 
 	apply_resistance(dt);
@@ -606,6 +739,7 @@ void VehicleBodyT2c::step(double p_delta) {
 		}
 	}
 }
+
 void VehicleBodyT2c::set_corner_tire(int p_index, const Ref<TireModel> &p_tire) {
 	if (p_index >= 0 && p_index < 4) {
 		m_tires[p_index] = p_tire;

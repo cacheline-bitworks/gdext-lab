@@ -5,14 +5,12 @@ public abstract class ShiftController
 {
     protected DrivetrainBase? _drivetrain;
 
-    // Configuration
     public float ShiftDuration          = 0.3f;
     public float Cooldown               = 0.3f;
     public float ShiftThrottleMultiplier = 1.0f;
     public float ClutchMinimum          = 0.0f;
     public int   MaxGear                = 6;
 
-    // State
     protected bool  _shifting = false;
     protected float _shift_timer = 0f;
     protected float _shift_total = 0f;
@@ -31,11 +29,10 @@ public abstract class ShiftController
         _cooldown_timer = 0f;
     }
 
-    public abstract float Update(double delta, float player_throttle);
+    // Updated signature to include brake and speed
+    public abstract float Update(double delta, float player_throttle, float player_brake, float current_speed);
     public virtual void OnShiftUp() { }
     public virtual void OnShiftDown() { }
-
-    // Shared shift lifecycle — subclasses call BeginShift, then AdvanceShift each frame.
 
     protected void BeginShift(int target_gear)
     {
@@ -44,7 +41,7 @@ public abstract class ShiftController
         if (_cooldown_timer > 0f) return;
 
         int current = GetGear();
-        target_gear = System.Math.Clamp(target_gear, 1, MaxGear);
+        target_gear = System.Math.Clamp(target_gear, -1, MaxGear);
         if (target_gear == current) return;
 
         _source_gear = current;
@@ -53,7 +50,6 @@ public abstract class ShiftController
         _shift_total = ShiftDuration;
         _shift_timer = ShiftDuration;
 
-        // Gear changes immediately — clutch drop is what produces the torque gap.
         _drivetrain.Call("set_gear", target_gear);
     }
 
@@ -76,8 +72,7 @@ public abstract class ShiftController
             return player_throttle;
         }
 
-        // V-shaped clutch curve: 1 → ClutchMinimum → 1
-        float t = 1.0f - (_shift_timer / _shift_total);   // 0 → 1
+        float t = 1.0f - (_shift_timer / _shift_total);
         float clutch;
         if (t < 0.5f)
             clutch = 1.0f - (1.0f - ClutchMinimum) * (t * 2.0f);
