@@ -40,6 +40,7 @@ void VehicleBodyT1::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_corner_count"), &VehicleBodyT1::get_corner_count);
 	ClassDB::bind_method(D_METHOD("set_corner_tire", "index", "tire"), &VehicleBodyT1::set_corner_tire);
 	ClassDB::bind_method(D_METHOD("get_corner_tire", "index"), &VehicleBodyT1::get_corner_tire);
+		ClassDB::bind_method(D_METHOD("get_steer_angle_for_corner", "index"), &VehicleBodyT1::get_steer_angle_for_corner);
 	
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_count"), &VehicleBodyT1::get_dbg_ray_count);
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_start", "index"), &VehicleBodyT1::get_dbg_ray_start);

@@ -56,6 +56,7 @@ void VehicleBodyT2a::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_corner_compression", "index"), &VehicleBodyT2a::get_corner_compression);
 	ClassDB::bind_method(D_METHOD("get_front_load"), &VehicleBodyT2a::get_front_load);
 	ClassDB::bind_method(D_METHOD("get_rear_load"), &VehicleBodyT2a::get_rear_load);
+	ClassDB::bind_method(D_METHOD("get_steer_angle_for_corner", "index"), &VehicleBodyT2a::get_steer_angle_for_corner);
 
 	ClassDB::bind_method(D_METHOD("get_corner_count"), &VehicleBodyT2a::get_corner_count);
 	ClassDB::bind_method(D_METHOD("set_corner_tire", "index", "tire"), &VehicleBodyT2a::set_corner_tire);

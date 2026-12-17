@@ -596,7 +596,7 @@ void VehicleBodyT2c::step(double p_delta) {
 				mod_drive_torque *= reduction;
 			}
 
-			if (m_abs_enbabled && prev_slip < -m_abs_slip_threshold) {
+			if (m_abs_enabled && prev_slip < -m_abs_slip_threshold) {
 				const float slip_excess = -prev_slip - m_abs_slip_threshold;
 				const float reduction = Math::clamp(1.0f - (slip_excess * ABS_GAIN), 0.1f, 1.0f);
 				mod_brake_torque *= reduction;

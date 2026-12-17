@@ -19,9 +19,9 @@ using namespace godot;
 // CornerConfigT2c - per-corner suspension parameters
 // 
 struct CornerConfigT2c {
-	float spring_rate = 15000.0f;
-	float damper_bump = 2000.0f;
-	float damper_rebound = 5000.0f;
+	float spring_rate = 50000.0f;
+	float damper_bump = 5000.0f;
+	float damper_rebound = 15000.0f;
 };
 
 // 
@@ -197,6 +197,11 @@ public:
 
 	float get_wheel_radius() const;
 	float get_suspension_travel() const;
+
+	void set_yaw(float p_yaw) override {
+		m_orientation = Quaternion(Vector3(0, 1, 0), p_yaw);
+		m_angular_velocity = Vector3(0.0f, 0.0f, 0.0f);
+	}
 
 
 

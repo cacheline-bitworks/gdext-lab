@@ -92,6 +92,8 @@ void VehicleBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_wheel_radius", "val"), &VehicleBody::set_wheel_radius);
 	ClassDB::bind_method(D_METHOD("get_wheel_radius"), &VehicleBody::get_wheel_radius);
 
+	ClassDB::bind_method(D_METHOD("set_yaw", "yaw"), &VehicleBody::set_yaw);
+
 	// RIDs
 	ClassDB::bind_method(D_METHOD("set_space_rid", "rid"), &VehicleBody::set_space_rid);
 	ClassDB::bind_method(D_METHOD("get_space_rid"), &VehicleBody::get_space_rid);
@@ -122,6 +124,7 @@ void VehicleBody::set_drivetrain(const Ref<DrivetrainBase> &p_drivetrain) {
 Ref<DrivetrainBase> VehicleBody::get_drivetrain() const {
 	return m_drivetrain;
 }
+
 
 float VehicleBody::get_engine_rpm() const {
 	return m_drivetrain.is_valid() ? m_drivetrain->get_engine_rpm() : 0.0f;
@@ -471,3 +474,5 @@ void VehicleBody::set_aero_balance(float p_val) {
 float VehicleBody::get_aero_balance() const {
 	return m_aero_balance;
 }
+
+void VehicleBody::set_yaw(float) {}

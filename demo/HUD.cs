@@ -1,314 +1,565 @@
+using System;
 using Godot;
 using GDExtensionBindgen;
 
 public partial class HUD : CanvasLayer
 {
-    private VehicleBody? _car;
-    private RichTextLabel _label;
-    private int _tier = 0;
-    private string _shiftMode = "";
-    public void SetShiftMode(string mode) { _shiftMode = mode; }
-    private float _upShiftRpm   = 6500f;
-    private float _downShiftRpm = 3000f;
-    private float _redlineRpm   = 8000f;
-    private float _idleRpm      = 800f;
+	private VehicleBody? _car;
+	private int _tier = 0;
+	private string _shiftMode = "";
 
-    // Hardcoded to match EnginePhenomenological::m_max_boost_bar default.
-    private const float MAX_BOOST_BAR = 1.5f;
+	// Header
+	private Label _speedValue = null!;
+	private Label _gearValue = null!;
+	private Label _headerSub = null!;
 
-    // Cached drivetrain detection — re-checked only when instance changes.
-    private GodotObject? _cachedDrivetrain = null;
-    private bool _cachedHasGears = false;
-    private string _driveLayoutStr = "?";
+	// RPM row
+	private Label _rpmLabel = null!;
+	private ColorRect[] _rpmSegs = Array.Empty<ColorRect>();
 
-    public override void _Ready()
-    {
-        _label = new RichTextLabel();
-        _label.Position = new Vector2(20, 20);
-        _label.CustomMinimumSize = new Vector2(680, 400);
-        _label.BbcodeEnabled = true;
-        _label.FitContent = true;
-        _label.ScrollActive = false;
-        _label.AddThemeFontSizeOverride("normal_font_size", 18);
-        _label.AddThemeFontSizeOverride("bold_font_size", 20);
-        _label.AddThemeColorOverride("font_outline_color", Colors.Black);
-        _label.AddThemeConstantOverride("outline_size", 4);
-        AddChild(_label);
-    }
+	// Pedal/steer bars
+	private ColorRect[] _thrSegs = Array.Empty<ColorRect>();
+	private ColorRect[] _brkSegs = Array.Empty<ColorRect>();
+	private ColorRect[] _steerSegs = Array.Empty<ColorRect>();
 
-    public void SetTarget(VehicleBody car, int tier,
-                          float upShiftRpm = 6500f,
-                          float downShiftRpm = 3000f)
-    {
-        _car = car;
-        _tier = tier;
-        _upShiftRpm   = upShiftRpm;
-        _downShiftRpm = downShiftRpm;
-        _cachedDrivetrain = null;
-        _cachedHasGears = false;
-    }
+	// Tire blocks
+	private VBoxContainer[] _tireBlocks = new VBoxContainer[4];
+	private Label[] _tireNameLabels = new Label[4];
+	private Label[] _tireTempLabels = new Label[4];
+	private ColorRect[][] _tireSlipSegs = new ColorRect[4][];
 
-    public override void _Process(double delta)
-    {
-        if (_car == null) return;
+	// Status
+	private Label _absPill = null!;
+	private Label _tcsPill = null!;
+	private Label _diffPill = null!;
+	private HBoxContainer _boostGroup = null!;
+	private Label _boostLabel = null!;
+	private ColorRect[] _boostSegs = Array.Empty<ColorRect>();
+	private Label _tierLabel = null!;
 
-        float speedMs  = _car.GetVelocity().Length();
-        float speedKmh = speedMs * 3.6f;
-        float speedMph = speedKmh * 0.621371f;
-        float throttle = _car.GetThrottle();
-        float brake    = _car.GetBrake();
-        float steer    = _car.GetSteer();
+	private float _upShiftRpm   = 6500f;
+	private float _downShiftRpm = 3000f;
+	private float _redlineRpm   = 8000f;
+	private float _idleRpm      = 800f;
 
-        // --- Drive layout ---
-        _driveLayoutStr = _car.GetDriveLayout() switch
-        {
-            0 => "AWD",
-            1 => "RWD",
-            2 => "FWD",
-            _ => "?"
-        };
+	// Matches EnginePhenomenological::m_max_boost_bar default.
+	private const float MAX_BOOST_BAR = 1.5f;
 
-        // --- Slip (per-wheel on 4-wheel tiers, per-axle on bicycles) ---
-        string slipInfo = "";
-        if (_car.HasMethod("get_wheel_slip_ratio"))
-        {
-            if (_tier >= 3)
-            {
-                float fl = (float)_car.Call("get_wheel_slip_ratio", 0);
-                float fr = (float)_car.Call("get_wheel_slip_ratio", 1);
-                float rl = (float)_car.Call("get_wheel_slip_ratio", 2);
-                float rr = (float)_car.Call("get_wheel_slip_ratio", 3);
-                slipInfo = $"\n[color=gray]Slip[/color]  " +
-                           $"FL {fl:+0.00;-0.00}  FR {fr:+0.00;-0.00}  " +
-                           $"RL {rl:+0.00;-0.00}  RR {rr:+0.00;-0.00}";
-            }
-            else
-            {
-                float f = (float)_car.Call("get_wheel_slip_ratio", 0);
-                float r = (float)_car.Call("get_wheel_slip_ratio", 1);
-                slipInfo = $"\n[color=gray]Slip[/color]  " +
-                           $"Front {f:+0.00;-0.00}  Rear {r:+0.00;-0.00}";
-            }
-        }
+	private GodotObject? _cachedDrivetrain = null;
+	private bool _cachedHasGears = false;
 
-        // --- Tire temp (V4 only) ---
-        string tireInfo = "";
-        if (_car.HasMethod("get_corner_tire"))
-        {
-            Variant tireVar = _car.Call("get_corner_tire", 0);
-            GodotObject? tireObj = tireVar.AsGodotObject();
-            if (tireObj != null && tireObj.HasMethod("get_temperature"))
-            {
-                float temp    = (float)tireObj.Call("get_temperature");
-                float grip    = (float)tireObj.Call("get_grip_multiplier");
-                float ambient = (float)tireObj.Call("get_ambient_temperature");
-                string tempColor = temp < 70f  ? "cyan"
-                                 : temp < 110f ? "lime"
-                                 : temp < 140f ? "orange"
-                                 : "red";
-                tireInfo = $"\n[color=gray]Tire[/color]  [color={tempColor}]{temp:F0}°C[/color]  " +
-                           $"[color=gray](ambient {ambient:F0}°C)[/color]  " +
-                           $"grip [color=yellow]×{grip:F2}[/color]";
-            }
-        }
+	// Palette
+	private static readonly Color ColBg      = new Color(0.055f, 0.065f, 0.085f, 0.88f);
+	private static readonly Color ColBorder  = new Color(1f, 1f, 1f, 0.10f);
+	private static readonly Color ColText    = new Color(0.92f, 0.94f, 0.97f);
+	private static readonly Color ColMuted   = new Color(0.60f, 0.65f, 0.72f);
+	private static readonly Color ColDim     = new Color(1f, 1f, 1f, 0.08f);
+	private static readonly Color ColCyan    = new Color(0.20f, 0.85f, 1.0f);
+	private static readonly Color ColGreen   = new Color(0.25f, 0.92f, 0.45f);
+	private static readonly Color ColYellow  = new Color(1.0f, 0.84f, 0.20f);
+	private static readonly Color ColOrange  = new Color(1.0f, 0.55f, 0.15f);
+	private static readonly Color ColRed     = new Color(1.0f, 0.26f, 0.26f);
+	private static readonly Color ColOffRed  = new Color(0.55f, 0.25f, 0.25f, 0.9f);
 
-        // --- Drivetrain ---
-        string drivetrainInfo = BuildDrivetrainInfo();
+	public void SetShiftMode(string mode) { _shiftMode = mode ?? ""; }
 
-        // --- Title bar ---
-        string modeStr = _cachedHasGears
-            ? "[color=orange][b]ADV[/b][/color]"
-            : "[color=gray]SIMPLE[/color]";
-        string title = $"[b][color=cyan]TIER {_tier}[/color][/b]  " +
-                       $"[color=lightgreen]{_driveLayoutStr}[/color]  {modeStr}";
+	public override void _Ready()
+	{
+		BuildUI();
+	}
 
-        // --- Speed + inputs ---
-        string speedLine = $"[b]Speed[/b]  {speedKmh:F0} km/h   " +
-                           $"[color=gray]({speedMs:F1} m/s · {speedMph:F0} mph)[/color]";
-        string inputLine = $"[b]Thr[/b] {throttle:F2}   " +
-                           $"[b]Brk[/b] {brake:F2}   " +
-                           $"[b]Steer[/b] {steer:+0.00;-0.00}";
+	public void SetTarget(VehicleBody car, int tier,
+						  float upShiftRpm = 6500f,
+						  float downShiftRpm = 3000f)
+	{
+		_car = car;
+		_tier = tier;
+		_upShiftRpm = upShiftRpm;
+		_downShiftRpm = downShiftRpm;
+		_cachedDrivetrain = null;
+		_cachedHasGears = false;
+		UpdateTireLayout();
+	}
 
-        // --- Physics Telemetry ---
-        string freqStr = "?";
-        string dtStr = "?";
-        if (_car.HasMethod("get_current_frequency"))
-            freqStr = $"{(float)_car.Call("get_current_frequency"):F1} Hz";
-        if (_car.HasMethod("get_physics_dt"))
-            dtStr = $"{(float)_car.Call("get_physics_dt"):F3}s";
+	private void BuildUI()
+	{
+		var panel = new PanelContainer();
+		panel.Position = new Vector2(24, 24);
+		panel.CustomMinimumSize = new Vector2(390, 0);
+		panel.MouseFilter = Control.MouseFilterEnum.Ignore;
 
-        string telemetryLine = $"\n[color=gray]Physics:[/color] {freqStr}  [color=gray]| dt:[/color] {dtStr}";
+		var sb = new StyleBoxFlat
+		{
+			BgColor = ColBg,
+			BorderColor = ColBorder,
+			BorderWidthLeft = 1,
+			BorderWidthTop = 1,
+			BorderWidthRight = 1,
+			BorderWidthBottom = 1,
+			CornerRadiusTopLeft = 8,
+			CornerRadiusTopRight = 8,
+			CornerRadiusBottomLeft = 8,
+			CornerRadiusBottomRight = 8,
+			ContentMarginLeft = 14,
+			ContentMarginTop = 12,
+			ContentMarginRight = 14,
+			ContentMarginBottom = 12
+		};
+		panel.AddThemeStyleboxOverride("panel", sb);
+		AddChild(panel);
 
-        // --- Keyboard hints ---
-        string keyHint = _cachedHasGears
-            ? "\n[color=gray]Controls:[/color]  " +
-              "[b][[/b] downshift  [b]][/b] upshift  [b]M[/b] shift mode  " +
-              "[b]T[/b] TCS  [b]A[/b] ABS  [b]Y[/b] Diff  [b]R[/b] respawn  [b]1-5[/b] tier"
-            : "\n[color=gray]Controls:[/color]  " +
-              "[b]T[/b] TCS  [b]A[/b] ABS  [b]R[/b] respawn  [b]1-5[/b] swap tier";
+		var root = new VBoxContainer();
+		root.AddThemeConstantOverride("separation", 8);
+		root.MouseFilter = Control.MouseFilterEnum.Ignore;
+		panel.AddChild(root);
 
-        _label.Text =
-            $"{title}\n{speedLine}\n{inputLine}{slipInfo}{tireInfo}\n" +
-            $"{drivetrainInfo}{telemetryLine}{keyHint}";
-    }
+		// --- Header ---
+		var header = new HBoxContainer();
+		header.AddThemeConstantOverride("separation", 8);
+		header.MouseFilter = Control.MouseFilterEnum.Ignore;
+		root.AddChild(header);
 
-    // --- Drivetrain panel ---
-    private string BuildDrivetrainInfo()
-    {
-        if (!_car.HasMethod("get_drivetrain")) return "";
-        Variant dtVar = _car.Call("get_drivetrain");
-        GodotObject? dtObj = dtVar.AsGodotObject();
-        if (dtObj == null) return "";
+		var speedBox = new HBoxContainer();
+		speedBox.AddThemeConstantOverride("separation", 4);
+		speedBox.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+		speedBox.MouseFilter = Control.MouseFilterEnum.Ignore;
+		header.AddChild(speedBox);
 
-        // Re-detect type only when the instance changes.
-        if (dtObj != _cachedDrivetrain)
-        {
-            _cachedDrivetrain = dtObj;
-            if (dtObj.HasMethod("has_gearbox"))
-                _cachedHasGears = (bool)dtObj.Call("has_gearbox");
-            else
-                _cachedHasGears = dtObj.HasMethod("get_forward_ratio");
-        }
+		_speedValue = MakeLabel("0", 40, ColText);
+		_speedValue.VerticalAlignment = VerticalAlignment.Bottom;
+		speedBox.AddChild(_speedValue);
 
-        float rpm  = (float)dtObj.Call("get_engine_rpm");
-        float load = (float)dtObj.Call("get_engine_load");
-        int   gear = (int)dtObj.Call("get_gear");
+		var unit = MakeLabel("km/h", 12, ColMuted);
+		unit.VerticalAlignment = VerticalAlignment.Bottom;
+		speedBox.AddChild(unit);
 
-        float boost = dtObj.HasMethod("get_turbo_pressure")
-            ? (float)dtObj.Call("get_turbo_pressure")
-            : 0f;
+		var rightBox = new VBoxContainer();
+		rightBox.AddThemeConstantOverride("separation", 0);
+		rightBox.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+		rightBox.MouseFilter = Control.MouseFilterEnum.Ignore;
+		header.AddChild(rightBox);
 
-        int stateInt = dtObj.HasMethod("get_engine_state")
-            ? (int)dtObj.Call("get_engine_state")
-            : 1;
+		_gearValue = MakeLabel("D", 30, ColText);
+		_gearValue.HorizontalAlignment = HorizontalAlignment.Right;
+		rightBox.AddChild(_gearValue);
 
-        // --- ELECTRONICS (ABS / TCS / DIFF) ---
-        bool abs = _car.HasMethod("get_abs_enabled") ? (bool)_car.Call("get_abs_enabled") : false;
-        bool tcs = _car.HasMethod("get_tcs_enabled") ? (bool)_car.Call("get_tcs_enabled") : false;
-        float diff_lock = dtObj.HasMethod("get_diff_lock") ? (float)dtObj.Call("get_diff_lock") : 0.0f;
+		_headerSub = MakeLabel("AWD · SIMPLE", 10, ColMuted);
+		_headerSub.HorizontalAlignment = HorizontalAlignment.Right;
+		rightBox.AddChild(_headerSub);
 
-        string absStr = abs ? "[color=lime]ABS ON[/color]" : "[color=red]ABS OFF[/color]";
-        string tcsStr = tcs ? "[color=lime]TCS ON[/color]" : "[color=red]TCS OFF[/color]";
-        string diffStr = diff_lock > 0.5f ? "[color=orange]DIFF LOCK[/color]" : "[color=cyan]DIFF OPEN[/color]";
+		// --- RPM row ---
+		var rpmRow = new HBoxContainer();
+		rpmRow.AddThemeConstantOverride("separation", 8);
+		rpmRow.MouseFilter = Control.MouseFilterEnum.Ignore;
+		root.AddChild(rpmRow);
 
-        string electronics = $"\nAssists: {absStr} | {tcsStr} | {diffStr}";
+		var rpmBar = MakeSegBar(28, 7, 12, out _rpmSegs);
+		rpmBar.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+		rpmRow.AddChild(rpmBar);
 
-        if (!_cachedHasGears)
-        {
-            return $"\n[color=gray]───── DRIVETRAIN (no gearbox) ─────[/color]\n" +
-                   $"[color=gray]Fake RPM ≈ {rpm:F0}[/color]" + electronics;
-        }
+		_rpmLabel = MakeLabel("0 RPM", 11, ColMuted);
+		_rpmLabel.CustomMinimumSize = new Vector2(68, 0);
+		_rpmLabel.HorizontalAlignment = HorizontalAlignment.Right;
+		rpmRow.AddChild(_rpmLabel);
 
-        // Gear label + color
-        string gearLabel;
-        string gearColor;
-        if (gear < 0)       { gearLabel = "R";            gearColor = "orange"; }
-        else if (gear == 0) { gearLabel = "N";            gearColor = "gray";   }
-        else                { gearLabel = gear.ToString(); gearColor = "white";  }
+		// --- Pedals + steering row ---
+		var pedals = new HBoxContainer();
+		pedals.AddThemeConstantOverride("separation", 12);
+		pedals.MouseFilter = Control.MouseFilterEnum.Ignore;
+		root.AddChild(pedals);
 
-        string bar      = BuildRpmBar(rpm);
-        string hint     = BuildShiftHint(rpm, gear, _shiftMode);
-        string loadBar  = BuildLoadBar(load);
-        string boostBar = BuildBoostBar(boost);
-        string stateLabel = StateLabel(stateInt);
-        string stateColor = StateColor(stateInt);
+		AddMiniBarBlock(pedals, "THR", 12, 6, 6, out _thrSegs);
+		AddMiniBarBlock(pedals, "BRK", 12, 6, 6, out _brkSegs);
+		AddMiniBarBlock(pedals, "STR",  9, 6, 6, out _steerSegs);
 
-        return $"\n[color=gray]───── GEARBOX ─────[/color]\n" +
-               $"[font_size=28][b][color={gearColor}]GEAR {gearLabel}[/color][/b][/font_size]  " +
-               $"{bar}  [b]{rpm:F0}[/b] RPM  " +
-               $"[color=gray]·[/color] [color={stateColor}][b]{stateLabel}[/b][/color]\n" +
-               $"Load  {loadBar} {load:P0}{hint}\n" +
-               $"Boost {boostBar} {boost:F2} / {MAX_BOOST_BAR:F2} bar" +
-               electronics;
-    }
+		// --- Tire row ---
+		var tireRow = new HBoxContainer();
+		tireRow.AddThemeConstantOverride("separation", 6);
+		tireRow.MouseFilter = Control.MouseFilterEnum.Ignore;
+		root.AddChild(tireRow);
 
-    // 20-char RPM bar, colored by zone.
-    private string BuildRpmBar(float rpm)
-    {
-        const int width = 20;
-        float t = Mathf.Clamp((rpm - _idleRpm) / (_redlineRpm - _idleRpm), 0f, 1f);
-        int filled = Mathf.RoundToInt(t * width);
-        if (filled < 0) filled = 0;
-        if (filled > width) filled = width;
+		for (int i = 0; i < 4; i++)
+		{
+			var block = new VBoxContainer();
+			block.AddThemeConstantOverride("separation", 2);
+			block.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+			block.MouseFilter = Control.MouseFilterEnum.Ignore;
+			tireRow.AddChild(block);
+			_tireBlocks[i] = block;
 
-        string fillColor;
-        if (rpm >= _redlineRpm)                            fillColor = "red";
-        else if (rpm >= _upShiftRpm)                       fillColor = "yellow";
-        else if (rpm <= _downShiftRpm && rpm > _idleRpm)   fillColor = "deepskyblue";
-        else                                               fillColor = "lime";
+			var top = new HBoxContainer();
+			top.AddThemeConstantOverride("separation", 4);
+			top.MouseFilter = Control.MouseFilterEnum.Ignore;
+			block.AddChild(top);
 
-        string filledStr = new string('█', filled);
-        string emptyStr  = new string('─', width - filled);
-        return $"[color={fillColor}]{filledStr}[/color][color=darkgray]{emptyStr}[/color]";
-    }
+			var nameLbl = MakeLabel("FL", 10, ColMuted);
+			top.AddChild(nameLbl);
+			_tireNameLabels[i] = nameLbl;
 
-    // 10-char load bar.
-    private string BuildLoadBar(float load)
-    {
-        const int width = 10;
-        load = Mathf.Clamp(load, 0f, 1f);
-        int filled = Mathf.RoundToInt(load * width);
-        string fillColor = load > 0.9f ? "red"
-                         : load > 0.6f ? "orange"
-                         : "lime";
-        return $"[color={fillColor}]{new string('▮', filled)}[/color]" +
-               $"[color=darkgray]{new string('▯', width - filled)}[/color]";
-    }
+			var sp = new Control();
+			sp.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+			sp.MouseFilter = Control.MouseFilterEnum.Ignore;
+			top.AddChild(sp);
 
-    private string BuildShiftHint(float rpm, int gear, string mode)
-    {
-        if (gear < 1) return "";
-        string prefix = mode switch
-        {
-            "AUTOMATIC"  => "[gray]AUTO[/gray] ",
-            "SEQUENTIAL" => "[cyan]SEQ[/cyan] ",
-            "MANUAL"     => "[orange]MAN[/orange] ",
-            _ => ""
-        };
-        if (rpm >= _redlineRpm)
-            return $"  {prefix}[color=red][b]!!! REDLINE !!![/b][/color]";
-        if (rpm >= _upShiftRpm && gear < 6)
-            return $"  {prefix}[color=yellow][b]▲ SHIFT UP (])[/b][/color]";
-        if (rpm <= _downShiftRpm && gear > 1)
-            return $"  {prefix}[color=deepskyblue][b]▼ SHIFT DOWN ([)[/b][/color]";
-        return "";
-    }
+			var tempLbl = MakeLabel("—", 12, ColMuted);
+			tempLbl.HorizontalAlignment = HorizontalAlignment.Right;
+			top.AddChild(tempLbl);
+			_tireTempLabels[i] = tempLbl;
 
-    // 10-char boost bar.
-    private string BuildBoostBar(float boost)
-    {
-        const int width = 10;
-        float t = Mathf.Clamp(boost / MAX_BOOST_BAR, 0f, 1f);
-        int filled = Mathf.RoundToInt(t * width);
+			var slipBar = MakeSegBar(5, 5, 4, out var slipSegs);
+			block.AddChild(slipBar);
+			_tireSlipSegs[i] = slipSegs;
+		}
 
-        string color;
-        if (boost < 0.05f)  color = "darkgray";   // NA / not spooled
-        else if (t < 0.5f)  color = "cyan";       // spooling
-        else if (t < 0.9f)  color = "lime";       // building
-        else                color = "orange";     // near max
+		// --- Status row ---
+		var status = new HBoxContainer();
+		status.AddThemeConstantOverride("separation", 8);
+		status.MouseFilter = Control.MouseFilterEnum.Ignore;
+		root.AddChild(status);
 
-        return $"[color={color}]{new string('▮', filled)}[/color]" +
-               $"[color=darkgray]{new string('▯', width - filled)}[/color]";
-    }
+		_absPill = MakeLabel("ABS", 10, ColGreen);
+		_tcsPill = MakeLabel("TCS", 10, ColGreen);
+		_diffPill = MakeLabel("DIFF", 10, ColCyan);
+		status.AddChild(_absPill);
+		status.AddChild(_tcsPill);
+		status.AddChild(_diffPill);
 
-    // Int values match EngineState: 0=Idle, 1=Running, 2=OverrunCut, 3=RevLimitCut, 4=Bogging
-    private string StateLabel(int state) => state switch
-    {
-        0 => "Idle",
-        1 => "Running",
-        2 => "Overrun",
-        3 => "RevLimit",
-        4 => "Bogging",
-        _ => "?"
-    };
+		var spacer = new Control();
+		spacer.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+		spacer.MouseFilter = Control.MouseFilterEnum.Ignore;
+		status.AddChild(spacer);
 
-    private string StateColor(int state) => state switch
-    {
-        0 => "darkgray",
-        1 => "lime",
-        2 => "cyan",
-        3 => "red",
-        4 => "orange",
-        _ => "white"
-    };
+		_boostGroup = new HBoxContainer();
+		_boostGroup.AddThemeConstantOverride("separation", 4);
+		_boostGroup.SizeFlagsHorizontal = Control.SizeFlags.ShrinkEnd;
+		_boostGroup.MouseFilter = Control.MouseFilterEnum.Ignore;
+		status.AddChild(_boostGroup);
+
+		var boostBar = MakeSegBar(8, 5, 6, out _boostSegs);
+		_boostGroup.AddChild(boostBar);
+
+		_boostLabel = MakeLabel("0.0", 10, ColMuted);
+		_boostGroup.AddChild(_boostLabel);
+
+		_tierLabel = MakeLabel("T4", 10, ColMuted);
+		status.AddChild(_tierLabel);
+	}
+
+	private static Label MakeLabel(string text, int fontSize, Color color)
+	{
+		var l = new Label
+		{
+			Text = text,
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		l.AddThemeFontSizeOverride("font_size", fontSize);
+		l.AddThemeColorOverride("font_color", color);
+		return l;
+	}
+
+	private static HBoxContainer MakeSegBar(int count, int segW, int segH, out ColorRect[] segs)
+	{
+		var box = new HBoxContainer
+		{
+			MouseFilter = Control.MouseFilterEnum.Ignore
+		};
+		box.AddThemeConstantOverride("separation", 2);
+		segs = new ColorRect[count];
+		for (int i = 0; i < count; i++)
+		{
+			var r = new ColorRect
+			{
+				CustomMinimumSize = new Vector2(segW, segH),
+				Color = ColDim,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			box.AddChild(r);
+			segs[i] = r;
+		}
+		return box;
+	}
+
+	private static void AddMiniBarBlock(Container parent, string title, int count, int segW, int segH, out ColorRect[] segs)
+	{
+		var v = new VBoxContainer();
+		v.AddThemeConstantOverride("separation", 3);
+		v.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+		v.MouseFilter = Control.MouseFilterEnum.Ignore;
+		parent.AddChild(v);
+
+		var lbl = MakeLabel(title, 9, ColMuted);
+		v.AddChild(lbl);
+
+		var bar = MakeSegBar(count, segW, segH, out segs);
+		v.AddChild(bar);
+	}
+
+	private void UpdateTireLayout()
+	{
+		if (_tireBlocks[0] == null) return;
+
+		int cornerCount = 4;
+		if (_car != null && GodotObject.IsInstanceValid(_car) && _car.HasMethod("get_corner_count"))
+			cornerCount = (int)_car.Call("get_corner_count");
+
+		if (cornerCount >= 4)
+		{
+			_tireNameLabels[0].Text = "FL";
+			_tireNameLabels[1].Text = "FR";
+			_tireNameLabels[2].Text = "RL";
+			_tireNameLabels[3].Text = "RR";
+			for (int i = 0; i < 4; i++)
+				_tireBlocks[i].Visible = true;
+		}
+		else
+		{
+			_tireNameLabels[0].Text = "FRONT";
+			_tireNameLabels[1].Text = "REAR";
+			_tireBlocks[0].Visible = true;
+			_tireBlocks[1].Visible = true;
+			_tireBlocks[2].Visible = false;
+			_tireBlocks[3].Visible = false;
+		}
+	}
+
+	public override void _Process(double delta)
+	{
+		if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
+
+		float speedMs = _car.GetVelocity().Length();
+		float speedKmh = speedMs * 3.6f;
+		float throttle = _car.GetThrottle();
+		float brake = _car.GetBrake();
+		float steer = _car.GetSteer();
+
+		_speedValue.Text = $"{speedKmh:0}";
+
+		// Drive layout
+		string layoutStr = _car.GetDriveLayout() switch
+		{
+			0 => "AWD",
+			1 => "RWD",
+			2 => "FWD",
+			_ => "?"
+		};
+
+		// Drivetrain
+		GodotObject? dtObj = null;
+		if (_car.HasMethod("get_drivetrain"))
+			dtObj = _car.Call("get_drivetrain").AsGodotObject();
+
+		if (dtObj != _cachedDrivetrain)
+		{
+			_cachedDrivetrain = dtObj;
+			_cachedHasGears = dtObj != null
+				&& dtObj.HasMethod("has_gearbox")
+				&& (bool)dtObj.Call("has_gearbox");
+		}
+
+		float rpm = 0f;
+		int gear = 1;
+		float boost = 0f;
+		float diffLock = 0f;
+
+		if (dtObj != null)
+		{
+			if (dtObj.HasMethod("get_engine_rpm")) rpm = (float)dtObj.Call("get_engine_rpm");
+			if (dtObj.HasMethod("get_gear")) gear = (int)dtObj.Call("get_gear");
+			if (_cachedHasGears && dtObj.HasMethod("get_turbo_pressure"))
+				boost = (float)dtObj.Call("get_turbo_pressure");
+			if (dtObj.HasMethod("get_diff_lock"))
+				diffLock = (float)dtObj.Call("get_diff_lock");
+		}
+
+		// Gear + header sub
+		if (_cachedHasGears)
+		{
+			if (gear < 0) _gearValue.Text = "R";
+			else if (gear == 0) _gearValue.Text = "N";
+			else _gearValue.Text = gear.ToString();
+
+			Color gearCol = ColText;
+			if (rpm >= _redlineRpm) gearCol = ColRed;
+			else if (gear < 0) gearCol = ColOrange;
+			else if (gear == 0) gearCol = ColMuted;
+			_gearValue.AddThemeColorOverride("font_color", gearCol);
+
+			string modeShort = _shiftMode.ToUpperInvariant() switch
+			{
+				"AUTOMATIC" => "AUTO",
+				"SEQUENTIAL" => "SEQ",
+				"MANUAL" => "MAN",
+				_ => string.IsNullOrEmpty(_shiftMode) ? "ADV" : _shiftMode.ToUpperInvariant()
+			};
+			_headerSub.Text = $"{layoutStr} · {modeShort}";
+		}
+		else
+		{
+			_gearValue.Text = "D";
+			_gearValue.AddThemeColorOverride("font_color", ColText);
+			_headerSub.Text = $"{layoutStr} · SIMPLE";
+		}
+
+		// RPM bar
+		_rpmLabel.Text = $"{rpm:0} RPM";
+		UpdateRpmBar(rpm);
+
+		// Throttle / Brake / Steer
+		UpdateFillBar(_thrSegs, throttle, ColGreen);
+		UpdateFillBar(_brkSegs, brake, ColRed);
+		UpdateSteerBar(steer);
+
+		// Tires
+		UpdateTires();
+
+		// Assists
+		bool abs = _car.HasMethod("get_abs_enabled") && (bool)_car.Call("get_abs_enabled");
+		bool tcs = _car.HasMethod("get_tcs_enabled") && (bool)_car.Call("get_tcs_enabled");
+		_absPill.AddThemeColorOverride("font_color", abs ? ColGreen : ColOffRed);
+		_tcsPill.AddThemeColorOverride("font_color", tcs ? ColGreen : ColOffRed);
+
+		if (dtObj != null && dtObj.HasMethod("get_diff_lock"))
+			_diffPill.AddThemeColorOverride("font_color", diffLock > 0.5f ? ColOrange : ColCyan);
+		else
+			_diffPill.AddThemeColorOverride("font_color", ColMuted);
+
+		// Boost only when geared drivetrain
+		_boostGroup.Visible = _cachedHasGears;
+		if (_cachedHasGears)
+		{
+			float t = Mathf.Clamp(boost / MAX_BOOST_BAR, 0f, 1f);
+			int filled = Mathf.RoundToInt(t * _boostSegs.Length);
+			for (int i = 0; i < _boostSegs.Length; i++)
+			{
+				if (i < filled)
+				{
+					Color c = t < 0.5f ? ColCyan : t < 0.9f ? ColGreen : ColOrange;
+					_boostSegs[i].Color = c;
+				}
+				else
+				{
+					_boostSegs[i].Color = ColDim;
+				}
+			}
+			_boostLabel.Text = $"{boost:F1}";
+		}
+
+		_tierLabel.Text = $"T{_tier}";
+	}
+
+	private void UpdateRpmBar(float rpm)
+	{
+		int count = _rpmSegs.Length;
+		float t = Mathf.Clamp((rpm - _idleRpm) / (_redlineRpm - _idleRpm), 0f, 1f);
+		int filled = Mathf.RoundToInt(t * count);
+
+		for (int i = 0; i < count; i++)
+		{
+			Color c = ColDim;
+			if (i < filled)
+			{
+				float frac = (float)i / count;
+				if (rpm >= _redlineRpm) c = ColRed;
+				else if (frac < 0.60f) c = ColGreen;
+				else if (frac < 0.82f) c = ColYellow;
+				else c = ColOrange;
+			}
+			_rpmSegs[i].Color = c;
+		}
+	}
+
+	private static void UpdateFillBar(ColorRect[] segs, float value, Color fillColor)
+	{
+		value = Mathf.Clamp(value, 0f, 1f);
+		int filled = Mathf.RoundToInt(value * segs.Length);
+		for (int i = 0; i < segs.Length; i++)
+			segs[i].Color = (i < filled && value > 0.01f) ? fillColor : ColDim;
+	}
+
+	private void UpdateSteerBar(float steer)
+	{
+		steer = Mathf.Clamp(steer, -1f, 1f);
+		int count = _steerSegs.Length;
+		int center = count / 2;
+		int maxCells = Mathf.Min(center, count - 1 - center);
+
+		for (int i = 0; i < count; i++)
+			_steerSegs[i].Color = ColDim;
+
+		// Center marker
+		_steerSegs[center].Color = new Color(1f, 1f, 1f, 0.35f);
+
+		int cells = Mathf.RoundToInt(Mathf.Abs(steer) * maxCells);
+		if (steer > 0.02f)
+		{
+			for (int k = 1; k <= cells; k++)
+			{
+				int idx = center + k;
+				if (idx < count) _steerSegs[idx].Color = ColCyan;
+			}
+		}
+		else if (steer < -0.02f)
+		{
+			for (int k = 1; k <= cells; k++)
+			{
+				int idx = center - k;
+				if (idx >= 0) _steerSegs[idx].Color = ColCyan;
+			}
+		}
+	}
+
+	private void UpdateTires()
+	{
+		int cornerCount = _car!.HasMethod("get_corner_count")
+			? (int)_car.Call("get_corner_count")
+			: 4;
+
+		for (int i = 0; i < 4; i++)
+		{
+			if (_tireBlocks[i] == null || !_tireBlocks[i].Visible) continue;
+
+			// Temp (V4)
+			Label tempLbl = _tireTempLabels[i];
+			if (_car.HasMethod("get_corner_tire"))
+			{
+				GodotObject? tireObj = _car.Call("get_corner_tire", i).AsGodotObject();
+				if (tireObj != null && tireObj.HasMethod("get_temperature"))
+				{
+					float temp = (float)tireObj.Call("get_temperature");
+					tempLbl.Text = $"{temp:0}°";
+					tempLbl.AddThemeColorOverride("font_color", TempColor(temp));
+				}
+				else
+				{
+					tempLbl.Text = "—";
+					tempLbl.AddThemeColorOverride("font_color", ColMuted);
+				}
+			}
+
+			// Slip mini-bar
+			float absSlip = 0f;
+			if (_car.HasMethod("get_wheel_slip_ratio"))
+				absSlip = Mathf.Abs((float)_car.Call("get_wheel_slip_ratio", i));
+
+			ColorRect[] segs = _tireSlipSegs[i];
+			int filled = 0;
+			if (absSlip > 0.03f)
+				filled = Mathf.RoundToInt(Mathf.Clamp(absSlip / 0.4f, 0f, 1f) * segs.Length);
+
+			Color slipCol = absSlip < 0.15f ? ColYellow
+						   : absSlip < 0.30f ? ColOrange
+						   : ColRed;
+
+			for (int j = 0; j < segs.Length; j++)
+				segs[j].Color = (j < filled) ? slipCol : ColDim;
+		}
+	}
+
+	private static Color TempColor(float temp)
+	{
+		if (temp < 70f) return ColCyan;
+		if (temp < 110f) return ColGreen;
+		if (temp < 140f) return ColOrange;
+		return ColRed;
+	}
 }

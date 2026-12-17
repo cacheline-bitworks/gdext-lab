@@ -23,18 +23,23 @@ public sealed class AutomaticShiftController : ShiftController
 
         if (!_shifting && _cooldown_timer <= 0f)
         {
+            // Tighten threshold: 0.5 m/s was too loose — on a slope the car
+            // could roll backward at 0.4 m/s while the player held brake in
+            // 1st gear, and the auto-shifter would incorrectly shift to reverse.
+            // 0.1 m/s = truly stopped. (Also drops the dead `> -0.5f` check —
+            // current_speed is GetVelocity().Length(), always non-negative.)
+            const float shiftStopThreshold = 0.1f;
+
             // 1. SHIFT TO REVERSE
-            // If we are stopped and holding the Brake (S), shift into Reverse.
-            if (current_speed < 0.5f && current_speed > -0.5f && player_brake > 0.5f && gear >= 0)
+            if (current_speed < shiftStopThreshold && player_brake > 0.5f && gear >= 0)
             {
                 BeginShift(-1);
             }
             // 2. SHIFT TO DRIVE
-            // If we are stopped in Reverse and hold Throttle (W), shift into 1st.
-            else if (gear == -1 && current_speed < 0.5f && current_speed > -0.5f && player_throttle > 0.1f)
+            else if (gear == -1 && current_speed < shiftStopThreshold && player_throttle > 0.1f)
             {
                 BeginShift(1);
-            }
+            } 
             // 3. FORWARD AUTO-SHIFT
             else if (gear >= 1)
             {

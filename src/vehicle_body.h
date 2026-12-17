@@ -252,6 +252,8 @@ public:
 	void set_space_rid(const RID &p_rid);
 	RID get_space_rid() const;
 
+	virtual void set_yaw(float p_yaw);
+
 	void set_suspension_travel(float p_val);
 	float get_suspension_travel() const;
 

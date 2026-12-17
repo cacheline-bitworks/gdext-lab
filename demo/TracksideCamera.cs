@@ -1,27 +1,76 @@
 using Godot;
 using GDExtensionBindgen;
 
-public partial class TracksideCamera : Camera3D, ICarCamera
+public partial class TracksideCamera : Camera3D
 {
-    [Export] public float LookHeight = 1.0f;
-    [Export] public float NearDist = 5f;     // car this close -> NearFov
-    [Export] public float FarDist = 120f;    // car this far  -> FarFov
-    [Export] public float NearFov = 90f;     // wide when close
-    [Export] public float FarFov = 25f;      // telephoto when far
+	[ExportGroup("Performance")]
+	[Export] public float CameraFar = 600.0f;
 
-    private VehicleBody? _car;
+	[ExportGroup("Trackside Behavior")]
+	[Export] public float TriggerRadius = 85.0f;
 
-    public void SetTarget(VehicleBody car) => _car = car;
+	public override void _Ready()
+	{
+		if (CameraFar > 0.0f) Far = CameraFar;
+	}
+	[Export] public float PriorityBonus = 0.0f; // lower = preferred
+	[Export] public float LookHeight = 0.8f;
+	[Export] public float LookAheadTime = 0.06f;
+	[Export] public float MaxLookAhead = 1.5f;
 
-    public override void _Process(double delta)
-    {
-        if (_car == null) return;
+	[ExportGroup("Dynamic FOV")]
+	[Export] public float NearDistance = 8.0f;
+	[Export] public float FarDistance = 120.0f;
+	[Export] public float NearFov = 85.0f;
+	[Export] public float FarFov = 25.0f;
+	[Export] public float FovSmooth = 4.0f;
 
-        Vector3 target = _car.GetPosition() + Vector3.Up * LookHeight;
-        LookAt(target, Vector3.Up);
+	private float _currentFov = 60.0f;
+	private bool _fovInitialized = false;
 
-        float dist = GlobalPosition.DistanceTo(_car.GetPosition());
-        float t = Mathf.Clamp((dist - NearDist) / Mathf.Max(0.001f, FarDist - NearDist), 0f, 1f);
-        Fov = Mathf.Lerp(NearFov, FarFov, t);
-    }
+	public float EvaluateScore(Vector3 carPos)
+	{
+		float dist = GlobalPosition.DistanceTo(carPos);
+		if (dist > TriggerRadius) return float.PositiveInfinity;
+		return dist + PriorityBonus;
+	}
+
+	public void OnActivated(Vector3 carPos)
+	{
+		_fovInitialized = false;
+		UpdateCamera(carPos, Vector3.Zero, 0.016f, true);
+		MakeCurrent();
+	}
+
+	public void OnDeactivated()
+	{
+	}
+
+	public void UpdateCamera(Vector3 carPos, Vector3 carVel, float dt, bool instantFov = false)
+	{
+		Vector3 lookTarget = carPos + Vector3.Up * LookHeight;
+
+		Vector3 ahead = carVel * LookAheadTime;
+		if (ahead.Length() > MaxLookAhead)
+			ahead = ahead.Normalized() * MaxLookAhead;
+		lookTarget += ahead;
+
+		LookAt(lookTarget, Vector3.Up);
+
+		float dist = GlobalPosition.DistanceTo(carPos);
+		float t = Mathf.Clamp((dist - NearDistance) / Mathf.Max(0.001f, FarDistance - NearDistance), 0f, 1f);
+		float targetFov = Mathf.Lerp(NearFov, FarFov, t);
+
+		if (!_fovInitialized || instantFov)
+		{
+			_currentFov = targetFov;
+			_fovInitialized = true;
+		}
+		else
+		{
+			float alpha = 1f - Mathf.Exp(-FovSmooth * dt);
+			_currentFov = Mathf.Lerp(_currentFov, targetFov, alpha);
+		}
+		Fov = _currentFov;
+	}
 }

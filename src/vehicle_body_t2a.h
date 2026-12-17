@@ -126,6 +126,12 @@ public:
 	}
 	Vector3 get_chassis_box_offset() const { return m_chassis_collider->get_local_offset(); }
 
+	void set_yaw(float p_yaw) override { m_yaw = p_yaw; m_yaw_rate = 0.0f; }
+
+	float get_steer_angle_for_corner(int p_index) const {
+		return (p_index < 2) ? (m_steer_input * m_max_steer_angle) : 0.0f;
+	}
+
 	// Debug Accessors
 	int get_dbg_ray_count() const { return 2; }
 	Vector3 get_dbg_ray_start(int p_index) const { return (p_index >= 0 && p_index < 2) ? m_dbg_ray_start[p_index] : Vector3(); }

@@ -60,11 +60,17 @@ public:
 	Vector3 get_velocity() const;
 	float get_corner_compression(int p_index) const { return 0.0f; }
 
+	void set_yaw(float p_yaw) override { m_yaw = p_yaw; m_yaw_rate = 0.0f; }
+
 
 	// Tire selection
 	int get_corner_count() const override { return 2; }
 	void set_corner_tire(int p_index, const Ref<TireModel> &p_tire) override;
 	Ref<TireModel> get_corner_tire(int p_index) const override;
+
+	float get_steer_angle_for_corner(int p_index) const {
+		return (p_index < 2) ? (m_steer_input * m_max_steer_angle) : 0.0f;
+	}
 
 	// Debug Accessors
 	int get_dbg_ray_count() const { return 1; }

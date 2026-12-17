@@ -40,6 +40,7 @@ void VehicleBodyT3::_bind_methods() {
 void VehicleBodyT3::set_arb_front(float p_val) {
     // Cap at 20% of spring rate — matches the runtime clamp in
     // extra_corner_force.
+    const float cap = m_front_left.spring_rate * 0.2f;
     m_arb_front = Math::clamp(p_val, 0.0f, cap);
 }
 

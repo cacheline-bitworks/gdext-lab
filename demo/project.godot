@@ -13,6 +13,12 @@ config_version=5
 run/main_scene="uid://b1j1asctd5y2c"
 config/features=PackedStringArray("4.4", "C#", "GL Compatibility")
 
+[display]
+
+window/size/viewport_width=1920
+window/size/viewport_height=1080
+window/size/mode=3
+
 [dotnet]
 
 project/assembly_name="gdext-lab demo"
@@ -55,7 +61,10 @@ renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 anti_aliasing/quality/msaa_2d=3
 anti_aliasing/quality/msaa_3d=3
-anti_aliasing/screen_space_roughness_limiter/amount=1.2
-anti_aliasing/screen_space_roughness_limiter/limit=0.33
+anti_aliasing/screen_space_roughness_limiter/amount=1.0
+anti_aliasing/screen_space_roughness_limiter/limit=1.0
+occlusion_culling/occlusion_rays_per_thread=528
 anti_aliasing/quality/screen_space_aa=1
 anti_aliasing/quality/use_debanding=true
+occlusion_culling/use_occlusion_culling=true
+mesh_lod/lod_change/threshold_pixels=2.0

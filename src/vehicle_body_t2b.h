@@ -116,6 +116,8 @@ public:
 	float get_corner_load(int p_index) const;
 	float get_corner_compression(int p_index) const;
 
+    void set_yaw(float p_yaw) override { m_yaw = p_yaw; m_yaw_rate = 0.0f; }
+
 	// Debug Accessors
 	int get_dbg_ray_count() const { return 4; }
 	Vector3 get_dbg_ray_start(int p_index) const { return (p_index >= 0 && p_index < 4) ? m_dbg_ray_start[p_index] : Vector3(); }
