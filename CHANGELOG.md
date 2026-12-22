@@ -7,19 +7,122 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 loosely (pre-1.0, so the minor version reflects capability milestones).
 
 ---
-
 ## [Unreleased]
 
-### Planned
-- TireModelV3: relaxation length and transient response
-- VehicleBodyT2b: roll and four-wheel model
-- Adaptive scheduler: frame-time feedback and quality scaling
-- Simplified engine model (torque curve + fake turbo lag)
+_Nothing in flight. The next version tag will be cut from the current
+`main` — everything below the 0.4.0 line is already on `main` and
+awaiting a version stamp._
 
 ---
 
-## [0.4.0] - 2026-10-16
+## [0.6.0] — production-v2 — 2026-12-22
 
+Full multi-tier vehicle architecture. Replaces the T1-only physics.
+See `docs/releases/production-v2.md` for the complete release notes.
+
+### Added
+
+- **Vehicle tiers** T2b, T2c, T3 (T2a and T1 already shipped): 4-ray
+  and 12-ray suspension, quaternion 6-DOF, ARB, Ackermann, toe, camber
+- **`ChassisCollider`** — custom collision without RigidBody3D. Direct
+  space state queries, sequential impulses, Coulomb friction,
+  split-impulse position correction, depth-based stiff resolve.
+- **`DrivetrainMid`** — 6-speed gearbox + final drive + efficiency +
+  clutch + launch control + differential lock + neutral free-rev
+- **`EnginePhenomenological`** — 4-state machine + hysteresis + torque
+  curve + friction + turbo + wastegate
+- **TCS / ABS** (per-wheel, tier-side), **handbrake**, **launch control**,
+  **differential lock**
+- **Aero** on T2c/T3: drag + downforce with `aero_balance` split
+- **`CarVisual`** — custom interpolation (fixes speed-scaled jitter on
+  Compatibility renderer), runtime lights, debug overlays, bump energy
+- **`CameraFollow`** — 6 modes: Chase, Drift, Interior, Cockpit,
+  Trackside, Orbit
+- **`CameraDirector`** — multi-camera trackside broadcast
+- **`HUD`** — telemetry redesign
+- **Pattern docs** — 01 (frequency LOD rewrite), 11 (chassis collider),
+  12 (engine), 13 (drivetrain), 14 (V4 thermals), 15 (T3 geometry)
+- **`MONAD.md`** — the doctrine. Time, force, and collision are three
+  independent decisions.
+- **`docs/demo_setup.md`** — step-by-step scene construction
+- **Screenshots** for docs
+
+### Changed
+
+- **T2b raycast**: world-down direction (was chassis-down — created a
+  pitch feedback loop at 60 Hz without substepping)
+- **T2b normal smoothing**: exponential low-pass at 20 Hz (replaces
+  snap-under-4°-per-tick which snapped all small changes)
+- **T2b idle fade**: below 0.6 m/s with no input, blend compression
+  toward equilibrium and damp velocities
+- **T2b slew limit**: asymmetric (10× static up, unlimited down)
+- **`SimulationManager`**: scheduler frequency locked to physics tick
+  rate (prevents 1,2,2 tick pattern — 20 Hz speed pulsation visible
+  with stationary trackside camera)
+- **`SimulationManager`**: adaptive quality pinned to 1.0 — the
+  controller exists as an API; the demo pins it so scheduler
+  frequency equals physics (quality drops create slower beats)
+- **`CarVisual`**: scalar-yaw tiers (T2a/T2b) now display full 3D
+  basis — pitch and roll from
+  `Basis(Y, yaw) * Basis(Z, pitch) * Basis(X, roll)`. Previously
+  only yaw was applied; the car appeared flat on slopes.
+
+### Fixed
+
+- T2b/T2c idle phantom suspension forces (idle fade + normal low-pass
+  + slew)
+- T2b abrupt stops on ramps (world-down rays + full normal force)
+- T2a rear wheel idle spin (idle brake lock after integrate)
+- T2a/T2b box offset (was 22 cm too high — belly landings caught
+  underground)
+- T1 chassis box binding (was not bound; box penetrated 11 cm)
+- Scheduler `isfinite` guards on reference_position, priority,
+  frequency, accumulator
+- `sanitize_finite()` on entities prevents frontend crash from
+  internal accumulation NaN
+
+### Removed
+
+- Belly plate shape — disabled; depth-based stiff resolve in
+  `ChassisCollider` handles belly landings instead
+- T1/T2a duplicate box binding code
+
+---
+
+## [0.5.0] — production-v1 — 2026-10-17
+
+V4 thermal tier + docs sweep. First production-tagged milestone. See
+`docs/releases/production-v1.md`.
+
+### Added
+
+- **TireModelV4** — thermals on top of V3:
+  - Slip power → heat
+  - Airflow cooling (scales with total vehicle speed, so drift at
+    40 m/s has minimal longitudinal slip but maximal airflow)
+  - Grip multiplier vs temperature (0.7 → 1.0 → 0.8 bell, floored
+    at 0.3 — a tire must never produce zero grip)
+  - `idle_step(dt)` — thermal cooling at rest (called by T2c's rest
+    regime)
+  - `effective_mu()` override — multiplies V2's load-sensitive mu
+    by the grip multiplier
+- **`docs/patterns/14-tire-model-v4.md`**
+
+### Fixed
+
+- `TireModelV3` low-speed snap
+- `T2a` missing `WheelInput::dt` (uninitialized field caused
+  relaxation filter bugs)
+- Doc cleanup — V1/V2 pattern docs updated to match code reality
+
+### Changed
+
+- `TireModelV3::reset()` — clears `m_relaxed_slip_*`
+- `TireModelV4::reset()` — clears thermal state (cools to ambient)
+
+---
+
+## [0.4.0] - 2026-10-11
 Adaptive scheduling and runtime tire selection. The public library now
 covers every subsystem the private game phase will build on.
 
@@ -54,7 +157,7 @@ covers every subsystem the private game phase will build on.
   frame-time controller, causing constant false-over-budget readings)
 - Demo `tire_swap_test.tscn` runs three tire types on one vehicle
 
-## [0.3.0] - 2026-10-15
+## [0.3.0] - 2026-9-15
 
 The full physics tier. Relaxation-length tires, four-wheel vehicle bodies
 with full 6-DOF rigid chassis, and race-grade handling features.
@@ -123,7 +226,7 @@ with full 6-DOF rigid chassis, and race-grade handling features.
 
 - Orphan `demo/main.tscn` (old 3D test scene)
 
-## [0.2.0] - 2026-10-09
+## [0.2.0] - 2026-9-09
 
 The tier where load transfer emerges from the physics.
 
@@ -153,7 +256,7 @@ The tier where load transfer emerges from the physics.
 
 ---
 
-## [0.1.0] - 2026-10-09
+## [0.1.0] - 2026-9-09
 
 First working milestone. The tire model moves a vehicle end-to-end.
 
@@ -185,7 +288,7 @@ First working milestone. The tire model moves a vehicle end-to-end.
 
 ---
 
-## [0.0.1] - 2026-09-22
+## [0.0.1] - 2026-09-2
 
 Initial project skeleton.
 

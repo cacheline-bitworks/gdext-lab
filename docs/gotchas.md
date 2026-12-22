@@ -481,3 +481,97 @@ The error message is misleading — it mentions "numeric literal operator"
 just a missing decimal point.
 
 ---
+
+## 17. Never Use RigidBody3D for the Vehicle Chassis
+
+**Symptom**
+
+You add a `RigidBody3D` to the vehicle tree for collision. Physics
+starts working but the car jitters, double-integrates, or one solver
+silently wins while the other wastes CPU.
+
+**Cause**
+
+gdext-lab's vehicle body has its own integrator: custom tire forces,
+quaternion integration, damping, resistance. Godot's physics server
+has a different integrator: contact impulses, linear/angular damping,
+sleeping, contact callbacks.
+
+If both are on the same transform, they fight over velocity and
+position. Two outcomes, neither good:
+
+- Godot's solver moves the body; the custom integrator moves it
+  separately. Visible as jitter.
+- One dominates; the other computes without effect. Silent waste and
+  unpredictable behavior.
+
+There is no third outcome. You cannot use both.
+
+**Fix**
+
+Do not instantiate a `RigidBody3D` (or `StaticBody3D`, or `Area3D`)
+for the chassis. Collision is handled by `ChassisCollider` — a
+`RefCounted` that issues direct space state queries
+(`get_rest_info`, `collide_shape`, `cast_motion`) against the world.
+
+The scene tree for a gdext-lab vehicle:
+
+    VehicleRoot (Node3D)           ← CarVisual reads this
+    ├── SimulationManager (Node3D)
+    │   └── SimulationScheduler (Node)
+    ├── CarVisual (Node3D, script)
+    └── (no RigidBody, no StaticBody, no Area3D)
+
+The world has collision shapes (track walls, ramps, terrain). The
+chassis queries them. It does not participate in them.
+
+See `docs/patterns/11-chassis-collider.md`.
+
+---
+
+## 18. Frequency Is a Physics Parameter — Do Not "Just Lower It"
+
+**Symptom**
+
+You try to save CPU by lowering the scheduler frequency of distant
+entities in the frontend, or by modifying `step()` to use a smaller
+`dt`. Physics behaves differently on distant cars than near ones —
+suspension feels wrong, tires snap to target slip faster than
+expected, thermal models drift.
+
+**Cause**
+
+The scheduler's frequency is not a performance knob. It is a physics
+parameter.
+
+Every stateful tire model and every integrator inside a tier uses the
+`dt` passed to `step()`:
+
+- V3 relaxation filter: `dt` sets the lag time constant
+- V4 thermals: `dt` sets the integration granularity
+- T2c substepping: `dt` is subdivided into fixed substeps, but the
+  outer `dt` still influences every nondeterministic round-off
+- All integrators: `p += v * dt` uses `dt`
+
+Changing `dt` changes the physics. That is deliberate: distant cars
+do not need accurate tire transient response. But it must be treated
+as a design decision, not a free optimization.
+
+**Fix**
+
+- To lower CPU: use the scheduler's distance/importance priority. Do
+  not modify `dt` directly.
+- To raise fidelity on a specific entity: raise its `importance`.
+- To raise fidelity globally: raise `max_frequency` (costs CPU).
+- To run at higher precision than the scheduler rate: substep inside
+  `step()`. T2c already does this at 240 Hz — the scheduler can tick
+  T2c at 5 Hz and T2c still integrates at 240 Hz internally.
+
+The rule:
+
+> Distance is budget. Frequency is physics. Tier is fidelity.
+> Together they are the simulation, not an approximation of it.
+
+See `docs/patterns/01-frequency-lod.md` and `MONAD.md`.
+
+---
