@@ -703,6 +703,7 @@ DrawCollisionBox = false
 ShowHArchitecture = false
 ShowSuspensionDebug = false
 ShowLightDebug = false
+ShowWheelRadiusDebug = false
 HeadlightLocalOffset = Vector3(2.7, 0.5, 1)
 TailLightLocalOffset = Vector3(-2.75, 0.95, 0.8)
 ReverseLightLocalOffset = Vector3(-2.78, 0.9, 0.7)

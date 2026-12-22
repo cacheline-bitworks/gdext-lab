@@ -237,7 +237,7 @@ sessions it took to figure out.
 </p>
 
 <p align="center">
-  <i>by Cacheline Bitworks.</i>
+  <i> Cacheline Bitworks.</i>
 </p>
 
 <p align="center">
