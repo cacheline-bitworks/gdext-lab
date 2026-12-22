@@ -21,6 +21,12 @@ struct ChassisContact {
     Vector3 normal_world;  // points from the obstacle TOWARD the chassis
     float   depth;         // TRUE penetration depth in meters (from shape pairs)
     bool    predictive;    // found by sweep-ahead; depth ~ 0, nothing to depenetrate
+    // Stiff (belly plate) contacts use full baumgarte + huge max_push.
+    // Belly plate is the "highly resistant" anti-sink armor — catches
+    // the car when the main box fails to (tunneling, deep penetration,
+    // hard belly landing). Never interferes with normal driving because
+    // it sits below the box at max-compression height.
+    bool    stiff = false;
 };
 
 class ChassisCollider : public RefCounted {
@@ -31,6 +37,7 @@ protected:
 
 private:
     Ref<BoxShape3D> m_box_shape;
+    Ref<BoxShape3D> m_belly_shape;            // NEW: thin panel below box, anti-sink armor
     Ref<CapsuleShape3D> m_front_bumper;
     Ref<CapsuleShape3D> m_rear_bumper;
     Ref<SphereShape3D> m_roof_sphere;         // Flip assist
@@ -43,24 +50,38 @@ private:
     float m_corner_offset_x = 1.0f;
     float m_corner_offset_z = 0.8f;
 
+    // NEW: belly plate configuration.
+    // Position: its bottom edge at m_belly_bottom_offset (negative = below CG).
+    // Default -0.39 = max-compression wheel bottom for the default geometry
+    // (mount.y -0.05, wheel radius 0.34). Tiers should override via
+    // set_belly_offset() with their own mount.y - wheel_radius.
+    float m_belly_bottom_offset = -0.39f;
+    float m_belly_thickness = 0.06f;
+    bool  m_belly_enabled = true;
+
     // Reused scratch buffer for impulse accumulation (no per-frame allocs).
     std::vector<float> m_accum;
 
     // Phase A (rest probe at current pose) + Phase B (sweep + re-probe).
+    // p_stiff = true → contacts generated get `stiff = true` (belly plate).
     void _probe_shape(PhysicsDirectSpaceState3D *p_space,
                       const Ref<Shape3D> &p_shape,
                       const Vector3 &p_shape_pos,
                       const Basis &p_orient,
                       const Vector3 &p_motion,
                       const Vector3 &p_cg_pos,
-                      std::vector<ChassisContact> &r_contacts) const;
+                      std::vector<ChassisContact> &r_contacts,
+                      bool p_stiff = false) const;
 
     // Distance-merged insert; keeps the deepest of a merged pair.
+    // Sticky stiff flag: once a merged contact is stiff (from belly),
+    // it stays stiff even if later contacts from the box arrive.
     static void _add_contact(std::vector<ChassisContact> &r_contacts,
                              const Vector3 &p_point,
                              const Vector3 &p_normal,
                              float p_depth,
-                             bool p_predictive);
+                             bool p_predictive,
+                             bool p_stiff = false);
 
 public:
     ChassisCollider();
@@ -68,6 +89,23 @@ public:
 
     Vector3 get_half_extents() const { return m_box_shape->get_size() * 0.5f; }
     Vector3 get_local_offset() const { return m_local_offset_from_cg; }
+
+    // Belly plate configuration (anti-sink armor below the main box).
+    // p_belly_bottom_offset is the belly plate BOTTOM in CG-relative Y.
+    // Standard value: m_suspension_mounts[0].y - m_wheel_radius,
+    // i.e. max-compression wheel bottom.
+    void set_belly_offset(float p_belly_bottom_offset) {
+        m_belly_bottom_offset = p_belly_bottom_offset;
+    }
+    float get_belly_offset() const { return m_belly_bottom_offset; }
+
+    void set_belly_thickness(float p_thickness) {
+        m_belly_thickness = p_thickness > 0.01f ? p_thickness : 0.01f;
+    }
+    float get_belly_thickness() const { return m_belly_thickness; }
+
+    void set_belly_enabled(bool p_enabled) { m_belly_enabled = p_enabled; }
+    bool get_belly_enabled() const { return m_belly_enabled; }
 
     void setup(const Vector3 &p_half_extents, const Vector3 &p_local_offset);
     void setup_simple(const Vector3 &p_half_extents, const Vector3 &p_local_offset);

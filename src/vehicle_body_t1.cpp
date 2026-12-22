@@ -19,10 +19,16 @@ VehicleBodyT1::VehicleBodyT1() {
 	rear_v1.instantiate();
 	m_rear_tire = rear_v1;
 
-	// Instantiate simple Chassis Collider
+	// Instantiate simple Chassis Collider.
+	// Box bottom must clear ground at T1's CG height.
+	// T1's CG sits at (radius - mount.y) = 0.34 - (-0.05) = 0.39 above
+	// ground (set by the ray snap). Original box bottom = CG - 0.5 =
+	// -0.11 (11 cm below ground) → chassis collider fires every frame →
+	// friction eats tire force → T1 can't accelerate on slopes.
+	// Shrink to match T2a: box bottom at CG - 0.17 = 0.22 above ground.
 	m_chassis_collider.instantiate();
-	Vector3 half_extents((m_wheel_base + 0.6f) * 0.5f, 0.4f, (m_track_width + 0.2f) * 0.5f);
-	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.1f, 0.0f);
+	Vector3 half_extents((m_wheel_base * 0.4f), 0.12f, (m_track_width * 0.35f));
+	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.05f, 0.0f);
 	m_chassis_collider->setup_simple(half_extents, box_offset);
 
 	// Initialize single center ray
@@ -48,6 +54,11 @@ void VehicleBodyT1::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_hit", "index"), &VehicleBodyT1::get_dbg_ray_hit);
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_normal", "index"), &VehicleBodyT1::get_dbg_ray_normal);
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_found", "index"), &VehicleBodyT1::get_dbg_ray_found);
+
+	ClassDB::bind_method(D_METHOD("set_chassis_box_extents", "extents"), &VehicleBodyT1::set_chassis_box_extents);
+	ClassDB::bind_method(D_METHOD("get_chassis_box_extents"), &VehicleBodyT1::get_chassis_box_extents);
+	ClassDB::bind_method(D_METHOD("set_chassis_box_offset", "offset"), &VehicleBodyT1::set_chassis_box_offset);
+	ClassDB::bind_method(D_METHOD("get_chassis_box_offset"), &VehicleBodyT1::get_chassis_box_offset);
 }
 
 void VehicleBodyT1::reset() {
@@ -254,7 +265,24 @@ void VehicleBodyT1::step(double p_delta) {
 	m_velocity.z += (fz_world / m_mass) * dt;
 
 	// --- Chassis Collision Resolution --
-	if (!m_frame_contacts.empty()) {
+	// Skip box when the ray shows we're on a slope. T1 has no pitch
+	// (box stays level while ground tilts), so the 1.04 m box front
+	// corner drops into any slope > ~18°. The resolve impulse has a
+	// backward component along the slope normal → kills forward
+	// momentum → "abrupt stop while climbing." Detecting slopes from
+	// the ray hit normal (not box contacts) keeps walls working:
+	// the ray goes world-down so it never sees walls (those are
+	// caught by the box independently on flat ground, ny ≈ 1).
+	bool on_slope = false;
+	if (m_dbg_ray_found) {
+		const float ny = std::fabs(m_dbg_ray_normal.y);
+		// 0.25 = wall-ish (still slope-supportive enough to matter)
+		// 0.95 = ~18° threshold, matches where box front starts clipping
+		if (ny > 0.25f && ny < 0.95f) {
+			on_slope = true;
+		}
+	}
+	if (!on_slope && !m_frame_contacts.empty()) {
 		Vector3 vel = m_velocity;
 		Vector3 ang_vel = omega_world;
 		

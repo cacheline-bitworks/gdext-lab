@@ -18,6 +18,7 @@ public partial class CameraDirector : Node
 
 	public override void _Ready()
 	{
+		ProcessPriority = 20; // after CameraFollow (10)
 		CollectCameras();
 	}
 

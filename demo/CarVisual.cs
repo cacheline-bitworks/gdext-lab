@@ -22,6 +22,44 @@ public partial class CarVisual : Node3D
 	[ExportGroup("Debug Visualization")]
 	[Export] public bool ShowHArchitecture = true;
 	[Export] public bool ShowSuspensionDebug = true;
+	[Export] public bool ShowLightDebug = true;
+	[Export] public bool ShowWheelRadiusDebug = true;
+
+	[ExportGroup("Lights")]
+	[Export] public bool EnableLights = true;
+	[Export] public Key ToggleLightsKey = Key.L;
+	[Export] public bool HeadlightsStartOn = true;
+
+	// Local offsets from CG (X forward, Y up, Z right). Z is mirrored for
+	// the left side. Tune these to match the Corvette mesh's lamp positions.
+	[Export] public Vector3 HeadlightLocalOffset = new Vector3(1.45f, 0.02f, 0.62f);
+	[Export] public Vector3 TailLightLocalOffset = new Vector3(-1.42f, 0.05f, 0.62f);
+	[Export] public Vector3 ReverseLightLocalOffset = new Vector3(-1.40f, -0.10f, 0.28f);
+	[Export] public bool UseThirdBrakeLight = true;
+	[Export] public Vector3 ThirdBrakeLocalOffset = new Vector3(-0.60f, 0.42f, 0.0f);
+	[Export] public Vector3 ThirdBrakeSize = new Vector3(0.04f, 0.04f, 0.36f);
+
+	[Export] public Vector3 HeadlightBulbSize = new Vector3(0.04f, 0.08f, 0.26f);
+	[Export] public Vector3 TailLightSize = new Vector3(0.04f, 0.08f, 0.28f);
+	[Export] public Vector3 ReverseLightSize = new Vector3(0.04f, 0.05f, 0.12f);
+
+	[Export] public Color HeadlightColor = new Color(1.0f, 0.96f, 0.86f);
+	[Export] public Color TailColor = new Color(1.0f, 0.08f, 0.05f);
+	[Export] public Color ReverseColor = new Color(1.0f, 1.0f, 0.95f);
+
+	[Export] public float HeadlightSpotRange = 55.0f;
+	[Export] public float HeadlightSpotAngleDeg = 28.0f;
+	[Export] public float HeadlightSpotEnergy = 8.0f;
+	[Export] public float HeadlightBulbEnergyOn = 3.0f;
+	[Export] public float HeadlightBulbEnergyOff = 0.05f;
+	[Export] public float TailRunningEnergy = 1.2f;
+	[Export] public float TailBrakeEnergy = 4.5f;
+	[Export] public float ThirdBrakeEnergy = 5.0f;
+	[Export] public float ReverseLightEnergy = 2.5f;
+	[Export] public float TailGlowEnergyBrake = 2.0f;
+	[Export] public float TailGlowRange = 5.0f;
+	[Export] public bool CreateHeadlightSpots = true;
+	[Export] public bool CreateTailGlow = true;
 
 	[ExportGroup("Editor Preview")]
 	[Export] public bool ShowPreview = true;
@@ -76,6 +114,21 @@ public partial class CarVisual : Node3D
 	private MeshInstance3D? _debugMeshInstance;
 	private bool _hasDebugVerts;
 
+	// Lights (runtime-created under a "Lights" child of CarVisual)
+	private Node3D? _lightsRoot;
+	private SpotLight3D? _headlightSpotL, _headlightSpotR;
+	private StandardMaterial3D? _headlightBulbMat;
+	private MeshInstance3D? _headlightMeshL, _headlightMeshR;
+	private StandardMaterial3D? _tailMat;
+	private MeshInstance3D? _tailMeshL, _tailMeshR;
+	private StandardMaterial3D? _thirdBrakeMat;
+	private MeshInstance3D? _thirdBrakeMesh;
+	private StandardMaterial3D? _reverseMat;
+	private MeshInstance3D? _reverseMeshL, _reverseMeshR;
+	private OmniLight3D? _tailGlow;
+	private bool _headlightsOn;
+	private bool _lightsBuilt;
+
 	// --- Custom physics-tick interpolation ---
 	// VehicleBody is a RefCounted stepped in _physics_process. Reading raw
 	// pose every render frame causes speed-scaled jitter. Snapshot here in
@@ -90,19 +143,38 @@ public partial class CarVisual : Node3D
 	private float[] _currComp = new float[4];
 	private float[] _prevSteer = new float[4];
 	private float[] _currSteer = new float[4];
-	private float[] _prevCamber = new float[4];
+    private float[] _prevCamber = new float[4];
 	private float[] _currCamber = new float[4];
+	private float[] _prevOmega = new float[4];
 	private float[] _currOmega = new float[4];
 	private bool _hasInterp;
-	private ulong _lastPhysicsTickUsec;
+
+	// Smoothed "how hard the suspension is working" signal, in m/s of
+	// compression change per physics tick, summed across all 4 corners.
+	// Near 0 on a smooth straight; rises on curbs, bumps, kerbs, rough
+	// patches, landings. Camera uses this for surface-roughness shake.
+	private float _bumpEnergy;
+	public float BumpEnergy => _bumpEnergy;	
 
 	public override void _Ready()
 	{
-		ProcessPhysicsPriority = 10; // run after SimulationScheduler in physics tick
+		ProcessPriority = -10;       // render: run BEFORE cameras/director
+		ProcessPhysicsPriority = 10; // physics: run AFTER SimulationScheduler
 		ResolveNodes();
 		CalculateHardpoints();
 		ApplyCleanTransforms();
 		EnsureDebugMesh();
+		EnsureLights();
+	}
+
+	public override void _UnhandledInput(InputEvent @event)
+	{
+		if (Engine.IsEditorHint()) return;
+		if (@event is InputEventKey k && k.Pressed && !k.Echo && k.Keycode == ToggleLightsKey)
+		{
+			_headlightsOn = !_headlightsOn;
+			GD.Print($"Headlights: {(_headlightsOn ? "ON" : "OFF")}");
+		}
 	}
 
 	private void ResolveNodes()
@@ -266,12 +338,14 @@ public partial class CarVisual : Node3D
 			_prevComp[i] = _currComp[i];
 			_prevSteer[i] = _currSteer[i];
 			_prevCamber[i] = _currCamber[i];
+			_prevOmega[i] = _currOmega[i];
 			_wheelSpinAngle[i] = 0f;
 		}
 
 		RenderPosition = p;
 		RenderBasis = b;
 		_hasInterp = true;
+		_bumpEnergy = 0f;
 	}
 
 	private Basis ReadCarBasis()
@@ -279,8 +353,32 @@ public partial class CarVisual : Node3D
 		if (_car == null) return Basis.Identity;
 		if (_car.HasMethod("get_orientation"))
 			return new Basis((Quaternion)_car.Call("get_orientation"));
+
 		if (_car.HasMethod("get_yaw"))
-			return new Basis(Vector3.Up, (float)_car.Call("get_yaw"));
+		{
+			// Scalar-yaw tiers (T1, T2a, T2b). T1 has yaw only (bicycle,
+			// no pitch/roll). T2a has yaw + pitch. T2b has yaw + pitch +
+			// roll. Read whichever the tier exposes, default the rest to 0.
+			//
+			// Composition order matches the physics-side car_basis:
+			//   Basis(Y, yaw) * Basis(Z, pitch) * Basis(X, roll)
+			// In Godot's C# bindings the axis vectors are:
+			//   Vector3.Up    = (0, 1, 0)  → physics Y (up)
+			//   Vector3.Back  = (0, 0, 1)  → physics Z (right, pitch axis)
+			//   Vector3.Right = (1, 0, 0)  → physics X (forward, roll axis)
+			//
+			// Signs match: positive pitch = nose-up (rotates +X toward +Y),
+			// positive roll = right side down (+Y toward +Z), positive yaw =
+			// nose toward -Z. Same as physics Basis(axis, angle).
+			float yaw   = (float)_car.Call("get_yaw");
+			float pitch = _car.HasMethod("get_pitch") ? (float)_car.Call("get_pitch") : 0f;
+			float roll  = _car.HasMethod("get_roll")  ? (float)_car.Call("get_roll")  : 0f;
+
+			return new Basis(Vector3.Up, yaw)
+			     * new Basis(Vector3.Back, pitch)
+			     * new Basis(Vector3.Right, roll);
+		}
+
 		return Basis.Identity;
 	}
 
@@ -387,15 +485,11 @@ public partial class CarVisual : Node3D
 		public override void _PhysicsProcess(double delta)
 	{
 		if (Engine.IsEditorHint()) return;
-
-		_lastPhysicsTickUsec = Time.GetTicksUsec();
-
 		if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
 
 		Vector3 newPos = _car.GetPosition();
 		if (!newPos.IsFinite()) return;
 
-		// First tick or teleport jump: snap instead of interpolating across map.
 		if (!_hasInterp || _currPos.DistanceSquaredTo(newPos) > 25.0f)
 		{
 			SnapInterpolation();
@@ -409,11 +503,22 @@ public partial class CarVisual : Node3D
 			_prevComp[i] = _currComp[i];
 			_prevSteer[i] = _currSteer[i];
 			_prevCamber[i] = _currCamber[i];
+			_prevOmega[i] = _currOmega[i];
 		}
 
 		_currPos = newPos;
 		_currBasis = ReadCarBasis();
 		CaptureCornerState(_currComp, _currSteer, _currCamber, _currOmega);
+
+		// Bump energy: sum |compression delta| per tick → m/s of suspension
+		// work, smoothed with an exponential filter. This is what the camera
+		// reads for surface roughness.
+		float sumDelta = 0f;
+		for (int i = 0; i < 4; i++)
+			sumDelta += Mathf.Abs(_currComp[i] - _prevComp[i]);
+		float dtSec = (float)delta;
+		float rawBump = sumDelta / Mathf.Max(0.001f, dtSec);
+		_bumpEnergy = Mathf.Lerp(_bumpEnergy, rawBump, 1f - Mathf.Exp(-10f * dtSec));
 	}
 
 	public override void _Process(double delta)
@@ -435,11 +540,9 @@ public partial class CarVisual : Node3D
 		if (!_hasInterp)
 			SnapInterpolation();
 
-		ulong nowUsec = Time.GetTicksUsec();
-		if (_lastPhysicsTickUsec == 0) _lastPhysicsTickUsec = nowUsec;
-		double elapsedSec = (double)(nowUsec - _lastPhysicsTickUsec) / 1_000_000.0;
-		double tickSec = 1.0 / Mathf.Max(1, Engine.PhysicsTicksPerSecond);
-		float f = Mathf.Clamp((float)(elapsedSec / tickSec), 0f, 1f);
+		// Engine-provided fraction through the current physics tick.
+		// Correctly handles phase between physics ticks and render frames.
+		float f = Mathf.Clamp((float)Engine.GetPhysicsInterpolationFraction(), 0f, 1f);
 
 		Vector3 renderPos = _prevPos.Lerp(_currPos, f);
 		if (!renderPos.IsFinite()) return;
@@ -482,17 +585,227 @@ public partial class CarVisual : Node3D
 			if (_wheelCambers[i] != null) _wheelCambers[i]!.Rotation = new Vector3(camber, 0, 0);
 		}
 
-		// 4. Wheel spin around local Z
+		// 4. Wheel spin around local Z — interpolate omega across the tick
 		float dt = (float)delta;
 		for (int i = 0; i < 4; i++)
 		{
-			_wheelSpinAngle[i] -= _currOmega[i] * dt;
+			float omega = Mathf.Lerp(_prevOmega[i], _currOmega[i], f);
+			_wheelSpinAngle[i] -= omega * dt;
 			if (_wheelSpins[i] != null)
 				_wheelSpins[i]!.Rotation = new Vector3(0, 0, _wheelSpinAngle[i]);
 		}
 
+		UpdateLights();
 		DrawDebugGeometry();
 	}
+	// --- Lights ---
+
+	private static StandardMaterial3D MakeEmissiveMat(Color color, float energy)
+	{
+		var mat = new StandardMaterial3D();
+		mat.AlbedoColor = new Color(color.R * 0.25f, color.G * 0.25f, color.B * 0.25f);
+		mat.EmissionEnabled = true;
+		mat.Emission = color;
+		mat.EmissionEnergyMultiplier = energy;
+		mat.Roughness = 0.35f;
+		mat.Metallic = 0.0f;
+		return mat;
+	}
+
+	private MeshInstance3D CreateLampMesh(Node3D parent, string name, Vector3 size, Vector3 localPos, Material mat)
+	{
+		var mi = new MeshInstance3D { Name = name };
+		var box = new BoxMesh();
+		box.Size = size;
+		mi.Mesh = box;
+		mi.Position = localPos;
+		mi.MaterialOverride = mat;
+		mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		parent.AddChild(mi);
+		return mi;
+	}
+
+	private void EnsureLights()
+	{
+		if (!EnableLights) return;
+		if (Engine.IsEditorHint()) return;
+		if (_lightsBuilt) return;
+
+		_lightsRoot = new Node3D { Name = "Lights" };
+		AddChild(_lightsRoot);
+
+		_headlightsOn = HeadlightsStartOn;
+
+		float zAbs = Mathf.Abs(HeadlightLocalOffset.Z);
+
+		// Headlight emissive bulbs
+		_headlightBulbMat = MakeEmissiveMat(HeadlightColor,
+			_headlightsOn ? HeadlightBulbEnergyOn : HeadlightBulbEnergyOff);
+		_headlightMeshR = CreateLampMesh(_lightsRoot, "HeadlightBulb_R",
+			HeadlightBulbSize,
+			new Vector3(HeadlightLocalOffset.X, HeadlightLocalOffset.Y, zAbs),
+			_headlightBulbMat);
+		_headlightMeshL = CreateLampMesh(_lightsRoot, "HeadlightBulb_L",
+			HeadlightBulbSize,
+			new Vector3(HeadlightLocalOffset.X, HeadlightLocalOffset.Y, -zAbs),
+			_headlightBulbMat);
+
+		// Headlight spotlights (point along car +X)
+		if (CreateHeadlightSpots)
+		{
+			float spotX = HeadlightLocalOffset.X + 0.08f;
+			_headlightSpotR = new SpotLight3D
+			{
+				Name = "HeadlightSpot_R",
+				Position = new Vector3(spotX, HeadlightLocalOffset.Y, zAbs),
+				RotationDegrees = new Vector3(0, -90, 0),
+				SpotRange = HeadlightSpotRange,
+				SpotAngle = HeadlightSpotAngleDeg,
+				LightEnergy = HeadlightSpotEnergy,
+				LightColor = HeadlightColor,
+				ShadowEnabled = false
+			};
+			_lightsRoot.AddChild(_headlightSpotR);
+
+			_headlightSpotL = new SpotLight3D
+			{
+				Name = "HeadlightSpot_L",
+				Position = new Vector3(spotX, HeadlightLocalOffset.Y, -zAbs),
+				RotationDegrees = new Vector3(0, -90, 0),
+				SpotRange = HeadlightSpotRange,
+				SpotAngle = HeadlightSpotAngleDeg,
+				LightEnergy = HeadlightSpotEnergy,
+				LightColor = HeadlightColor,
+				ShadowEnabled = false
+			};
+			_lightsRoot.AddChild(_headlightSpotL);
+		}
+
+		// Tail lights (shared emissive material: both sides brighten together)
+		float tailZ = Mathf.Abs(TailLightLocalOffset.Z);
+		_tailMat = MakeEmissiveMat(TailColor,
+			_headlightsOn ? TailRunningEnergy : 0.05f);
+		_tailMeshR = CreateLampMesh(_lightsRoot, "TailLight_R",
+			TailLightSize,
+			new Vector3(TailLightLocalOffset.X, TailLightLocalOffset.Y, tailZ),
+			_tailMat);
+		_tailMeshL = CreateLampMesh(_lightsRoot, "TailLight_L",
+			TailLightSize,
+			new Vector3(TailLightLocalOffset.X, TailLightLocalOffset.Y, -tailZ),
+			_tailMat);
+
+		// Third brake light (separate material: only bright on brake)
+		if (UseThirdBrakeLight)
+		{
+			_thirdBrakeMat = MakeEmissiveMat(TailColor, 0.05f);
+			_thirdBrakeMesh = CreateLampMesh(_lightsRoot, "ThirdBrakeLight",
+				ThirdBrakeSize, ThirdBrakeLocalOffset, _thirdBrakeMat);
+		}
+
+		// Reverse lights
+		float revZ = Mathf.Abs(ReverseLightLocalOffset.Z);
+		_reverseMat = MakeEmissiveMat(ReverseColor, 0.02f);
+		_reverseMeshR = CreateLampMesh(_lightsRoot, "ReverseLight_R",
+			ReverseLightSize,
+			new Vector3(ReverseLightLocalOffset.X, ReverseLightLocalOffset.Y, revZ),
+			_reverseMat);
+		_reverseMeshL = CreateLampMesh(_lightsRoot, "ReverseLight_L",
+			ReverseLightSize,
+			new Vector3(ReverseLightLocalOffset.X, ReverseLightLocalOffset.Y, -revZ),
+			_reverseMat);
+
+		// Tail glow omni light
+		if (CreateTailGlow)
+		{
+			_tailGlow = new OmniLight3D
+			{
+				Name = "TailGlow",
+				Position = new Vector3(TailLightLocalOffset.X - 0.10f, TailLightLocalOffset.Y, 0f),
+				OmniRange = TailGlowRange,
+				LightColor = TailColor,
+				LightEnergy = 0.0f,
+				ShadowEnabled = false,
+				Visible = false
+			};
+			_lightsRoot.AddChild(_tailGlow);
+		}
+
+		_lightsBuilt = true;
+		UpdateLights();
+	}
+
+	private void UpdateLights()
+	{
+		if (!_lightsBuilt || !EnableLights) return;
+		if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
+
+		float brake = _car.GetBrake();
+		bool braking = brake > 0.05f;
+
+		// Reverse detection: geared drivetrains expose gear == -1. Simple
+		// drivetrains have no reverse gear; fall back to velocity vs nose.
+		bool reversing = false;
+		if (_car.HasMethod("get_drivetrain"))
+		{
+			var dtObj = _car.Call("get_drivetrain").AsGodotObject();
+			if (dtObj != null)
+			{
+				bool hasGearbox = dtObj.HasMethod("has_gearbox") && (bool)dtObj.Call("has_gearbox");
+				if (hasGearbox && dtObj.HasMethod("get_gear"))
+				{
+					reversing = (int)dtObj.Call("get_gear") == -1;
+				}
+				else
+				{
+					Vector3 vel = _car.GetVelocity();
+					Vector3 fwd = _car.HasMethod("get_orientation")
+						? new Basis((Quaternion)_car.Call("get_orientation")).X
+						: new Basis(Vector3.Up, (float)_car.Call("get_yaw")).X;
+					fwd.Y = 0f;
+					if (fwd.LengthSquared() > 1e-4f)
+					{
+						fwd = fwd.Normalized();
+						reversing = vel.Length() > 0.8f && vel.Dot(fwd) < -0.5f;
+					}
+				}
+			}
+		}
+
+		// Headlights
+		if (_headlightSpotL != null) _headlightSpotL.Visible = _headlightsOn;
+		if (_headlightSpotR != null) _headlightSpotR.Visible = _headlightsOn;
+		if (_headlightBulbMat != null)
+			_headlightBulbMat.EmissionEnergyMultiplier = _headlightsOn
+				? HeadlightBulbEnergyOn : HeadlightBulbEnergyOff;
+
+		// Tail/brake lights
+		if (_tailMat != null)
+		{
+			float e;
+			if (braking) e = TailBrakeEnergy;
+			else if (_headlightsOn) e = TailRunningEnergy;
+			else e = 0.05f;
+			_tailMat.EmissionEnergyMultiplier = e;
+		}
+
+		// Third brake light (only on brake)
+		if (_thirdBrakeMat != null)
+			_thirdBrakeMat.EmissionEnergyMultiplier = braking ? ThirdBrakeEnergy : 0.05f;
+
+		// Reverse lights
+		if (_reverseMat != null)
+			_reverseMat.EmissionEnergyMultiplier = reversing ? ReverseLightEnergy : 0.02f;
+
+		// Tail glow
+		if (_tailGlow != null)
+		{
+			bool on = braking || _headlightsOn;
+			_tailGlow.Visible = on;
+			if (on)
+				_tailGlow.LightEnergy = braking ? TailGlowEnergyBrake : 0.4f;
+		}
+	}
+
 	private void ApplyEditorPreview()
 	{
 		if (!ShowPreview) return;
@@ -515,11 +828,13 @@ public partial class CarVisual : Node3D
 
 		bool runCollision = DrawCollisionBox;
 		bool runHArch = ShowHArchitecture;
+		bool runLights = ShowLightDebug;
+		bool runWheelRadius = ShowWheelRadiusDebug;
 		bool runSusp = ShowSuspensionDebug && !Engine.IsEditorHint()
 			&& _car != null && GodotObject.IsInstanceValid(_car)
 			&& _car.HasMethod("get_dbg_ray_start");
 
-		if (!runCollision && !runHArch && !runSusp)
+		if (!runCollision && !runHArch && !runLights && !runWheelRadius && !runSusp)
 		{
 			if (_debugMeshInstance != null && _debugMeshInstance.Visible)
 				_debugMeshInstance.Visible = false;
@@ -542,6 +857,12 @@ public partial class CarVisual : Node3D
 		if (runHArch)
 			DrawHArchitecture(offset, rot);
 
+		if (runLights)
+			DrawLightDebug(offset, rot);
+
+		if (runWheelRadius)
+			DrawWheelRadiusDebug(offset, rot);
+
 		if (runSusp)
 			DrawSuspensionDebug();
 
@@ -549,6 +870,128 @@ public partial class CarVisual : Node3D
 			_debugMesh.SurfaceEnd();
 		else
 			_debugMesh.ClearSurfaces();
+	}
+
+	// --- Light debug ---
+	// Box at each lamp position + arrow showing facing direction.
+	// Headlights arrow along +X (forward); tail/reverse arrow along -X
+	// (backward). Colors match the lamp type: warm yellow headlight,
+	// red tail/brake, pale blue-white reverse. Draws in both editor
+	// (local space) and runtime (world space).
+	private void DrawLightDebug(Vector3 offset, Basis rot)
+	{
+		Color headCol = new Color(1.0f, 0.9f, 0.45f, 0.95f);
+		Color tailCol = new Color(1.0f, 0.25f, 0.15f, 0.95f);
+		Color revCol  = new Color(0.85f, 0.9f, 1.0f, 0.95f);
+		Color brakeCol = new Color(1.0f, 0.15f, 0.1f, 0.95f);
+
+		float headZ = Mathf.Abs(HeadlightLocalOffset.Z);
+		Vector3 headR = new Vector3(HeadlightLocalOffset.X, HeadlightLocalOffset.Y,  headZ);
+		Vector3 headL = new Vector3(HeadlightLocalOffset.X, HeadlightLocalOffset.Y, -headZ);
+		DrawLightDebugLamp(offset, rot, headR, HeadlightBulbSize, headCol, Vector3.Right, true);
+		DrawLightDebugLamp(offset, rot, headL, HeadlightBulbSize, headCol, Vector3.Right, true);
+
+		float tailZ = Mathf.Abs(TailLightLocalOffset.Z);
+		Vector3 tailR = new Vector3(TailLightLocalOffset.X, TailLightLocalOffset.Y,  tailZ);
+		Vector3 tailL = new Vector3(TailLightLocalOffset.X, TailLightLocalOffset.Y, -tailZ);
+		DrawLightDebugLamp(offset, rot, tailR, TailLightSize, tailCol, Vector3.Left, false);
+		DrawLightDebugLamp(offset, rot, tailL, TailLightSize, tailCol, Vector3.Left, false);
+
+		if (UseThirdBrakeLight)
+		{
+			DrawLightDebugLamp(offset, rot, ThirdBrakeLocalOffset, ThirdBrakeSize, brakeCol, Vector3.Left, false);
+		}
+
+		float revZ = Mathf.Abs(ReverseLightLocalOffset.Z);
+		Vector3 revR = new Vector3(ReverseLightLocalOffset.X, ReverseLightLocalOffset.Y,  revZ);
+		Vector3 revL = new Vector3(ReverseLightLocalOffset.X, ReverseLightLocalOffset.Y, -revZ);
+		DrawLightDebugLamp(offset, rot, revR, ReverseLightSize, revCol, Vector3.Left, false);
+		DrawLightDebugLamp(offset, rot, revL, ReverseLightSize, revCol, Vector3.Left, false);
+	}
+
+	private void DrawLightDebugLamp(Vector3 offset, Basis rot, Vector3 centerLocal, Vector3 size, Color color, Vector3 forwardLocal, bool arrowHead)
+	{
+		DrawBoxAt(offset, rot, centerLocal, size, color);
+
+		Vector3 centerWorld = offset + rot * centerLocal;
+		Vector3 dirWorld = (rot * forwardLocal).Normalized();
+		float arrowLen = 1.2f;
+		Vector3 tip = centerWorld + dirWorld * arrowLen;
+		DrawLine(centerWorld, tip, color);
+
+		if (arrowHead)
+		{
+			Vector3 side = dirWorld.Cross(Vector3.Up);
+			if (side.LengthSquared() < 1e-4f) side = dirWorld.Cross(Vector3.Right);
+			side = side.Normalized();
+			float back = 0.18f;
+			float halfW = 0.12f;
+			DrawLine(tip, tip - dirWorld * back + side * halfW, color);
+			DrawLine(tip, tip - dirWorld * back - side * halfW, color);
+		}
+	}
+
+	// --- Wheel radius debug ---
+	// Circle of radius WheelRadius drawn at each hardpoint in the local
+	// X-Y plane (axle along Z, matching the wheel mesh orientation).
+	// Tune WheelRadius in the Inspector while watching the circle line up
+	// with the actual tire mesh.
+	private void DrawWheelRadiusDebug(Vector3 offset, Basis rot)
+	{
+		Color c = new Color(0.2f, 1.0f, 0.85f, 0.95f);
+		Vector3[] centers = { _baseFL, _baseFR, _baseRL, _baseRR };
+
+		Vector3 axisX = rot * Vector3.Right;
+		Vector3 axisY = rot * Vector3.Up;
+		Vector3 axisZ = rot * Vector3.Back; // local +Z = right; Back = (0,0,1)
+
+		for (int i = 0; i < 4; i++)
+		{
+			Vector3 cWorld = offset + rot * centers[i];
+			DrawCircleWorld(cWorld, axisX, axisY, WheelRadius, c, 16);
+			DrawCrossLocal(cWorld, axisX, axisY, axisZ, 0.06f, c);
+		}
+	}
+
+	private void DrawBoxAt(Vector3 offset, Basis rot, Vector3 centerLocal, Vector3 size, Color color)
+	{
+		Vector3 half = size * 0.5f;
+		Vector3[] corners = new Vector3[8];
+		corners[0] = offset + rot * (centerLocal + new Vector3(-half.X, -half.Y, -half.Z));
+		corners[1] = offset + rot * (centerLocal + new Vector3( half.X, -half.Y, -half.Z));
+		corners[2] = offset + rot * (centerLocal + new Vector3(-half.X,  half.Y, -half.Z));
+		corners[3] = offset + rot * (centerLocal + new Vector3( half.X,  half.Y, -half.Z));
+		corners[4] = offset + rot * (centerLocal + new Vector3(-half.X, -half.Y,  half.Z));
+		corners[5] = offset + rot * (centerLocal + new Vector3( half.X, -half.Y,  half.Z));
+		corners[6] = offset + rot * (centerLocal + new Vector3(-half.X,  half.Y,  half.Z));
+		corners[7] = offset + rot * (centerLocal + new Vector3( half.X,  half.Y,  half.Z));
+
+		int[,] edges = new int[,] {
+			{0,1}, {0,2}, {0,4}, {1,3}, {1,5}, {2,3},
+			{2,6}, {3,7}, {4,5}, {4,6}, {5,7}, {6,7}
+		};
+
+		for (int i = 0; i < 12; i++)
+			DrawLine(corners[edges[i, 0]], corners[edges[i, 1]], color);
+	}
+
+	private void DrawCircleWorld(Vector3 center, Vector3 axisX, Vector3 axisY, float radius, Color color, int segments)
+	{
+		Vector3 prev = center + axisX * radius;
+		for (int i = 1; i <= segments; i++)
+		{
+			float a = (float)i / segments * Mathf.Tau;
+			Vector3 p = center + axisX * (Mathf.Cos(a) * radius) + axisY * (Mathf.Sin(a) * radius);
+			DrawLine(prev, p, color);
+			prev = p;
+		}
+	}
+
+	private void DrawCrossLocal(Vector3 posWorld, Vector3 axisX, Vector3 axisY, Vector3 axisZ, float size, Color color)
+	{
+		DrawLine(posWorld - axisX * size, posWorld + axisX * size, color);
+		DrawLine(posWorld - axisY * size, posWorld + axisY * size, color);
+		DrawLine(posWorld - axisZ * size, posWorld + axisZ * size, color);
 	}
 
 	private void DrawHArchitecture(Vector3 offset, Basis rot)

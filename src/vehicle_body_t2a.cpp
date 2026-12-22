@@ -1,6 +1,7 @@
 #include "vehicle_body_t2a.h"
 
 #include <cmath>
+#include <cstdio>
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/physics_direct_space_state3d.hpp>
@@ -21,14 +22,17 @@ VehicleBodyT2a::VehicleBodyT2a() {
 
 	// Instantiate simple Chassis Collider
 	m_chassis_collider.instantiate();
-	Vector3 half_extents((m_wheel_base + 0.6f) * 0.5f, 0.4f, (m_track_width + 0.2f) * 0.5f);
-	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.1f, 0.0f);
+	// Box was 0.8 m tall with bottom 0.24 m off ground. Under brake dive
+	// front-bottom corner rotated into the ground; the collider fired
+	// every tick — "front wheels stuck in ground".
+	Vector3 half_extents((m_wheel_base * 0.4f), 0.12f, (m_track_width * 0.35f));
+	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.05f, 0.0f);
 	m_chassis_collider->setup_simple(half_extents, box_offset);
 
-	// Initialize ray queries
+	// Initialize ray queries. Mask 1|2 = track + ramps (matches T2c).
 	for (int i = 0; i < 2; i++) {
 		m_ray_queries[i].instantiate();
-		m_ray_queries[i]->set_collision_mask(0xFFFFFFFF);
+		m_ray_queries[i]->set_collision_mask(1 | 2);
 		m_ray_queries[i]->set_collide_with_bodies(true);
 		m_ray_queries[i]->set_collide_with_areas(false);
 	}
@@ -93,6 +97,12 @@ void VehicleBodyT2a::reset() {
 	m_heave_velocity = 0.0f;
 	m_pitch = 0.0f;
 	m_pitch_rate = 0.0f;
+	for (int i = 0; i < 4; i++) {
+		m_prev_susp_force[i] = 0.0f;
+	}
+	for (int i = 0; i < 2; i++) {
+		m_airborne[i] = true;
+	}
 }
 
 
@@ -189,34 +199,58 @@ void VehicleBodyT2a::step(double p_delta) {
 		m_dbg_ray_found[i] = hit;
 
 		float F_total = 0.0f;
+		bool touching = false;
+
 		if (hit) {
 			float comp = CLAMP(raw_comp, 0.0f, m_suspension_travel);
 			m_comp_state[i] = comp;
 			m_contact_normal[i] = hit_normal;
+			touching = comp > 0.0f;
 
 			Vector3 r = car_basis.xform(local_mount);
-			Vector3 corner_vel_world = m_velocity + car_basis.xform(Vector3(0, m_pitch_rate, 0)).cross(r);
+			// Old code put pitch_rate on Y (yaw axis), so the damper only
+			// saw yaw and pitch was UNDAMPED. That's the "wheels moving
+			// up and down" oscillation — spring restoring but no damping.
+			// omega_world (computed at top of step) has the correct axes.
+			Vector3 corner_vel_world = m_velocity + omega_world.cross(r);
 			float corner_vel = corner_vel_world.dot(down_dir);
 
 			float k = (i == 0) ? m_suspension.spring_rate_front : m_suspension.spring_rate_rear;
-			float c = (i == 0) 
+			float c = (i == 0)
 				? ((corner_vel > 0) ? m_suspension.damper_bump_front : m_suspension.damper_rebound_front)
 				: ((corner_vel > 0) ? m_suspension.damper_bump_rear : m_suspension.damper_rebound_rear);
 
 			float spring_f = k * spring_scale * comp;
 			float static_load = m_mass * GRAVITY * ((i == 0) ? (m_cg_to_rear / m_wheel_base) : (m_cg_to_front / m_wheel_base));
 			float max_damper_force = static_load * 6.0f;
-			
+
 			float damper_f = max_damper_force * std::tanh((c * damper_scale * corner_vel) / max_damper_force);
 
 			F_total = spring_f + damper_f;
 			if (F_total < 0.0f) F_total = 0.0f;
+
+			// Landing cap. One axle carries roughly half the vehicle.
+			// On a true re-contact, the spring may only return enough
+			// energy to stop the closing velocity, not the full energy
+			// accumulated while the wheel was airborne.
+			if (touching && m_airborne[i] && corner_vel > 2.0f) {
+				const float corner_mass = m_mass * 0.5f;
+				const float stop_force =
+					(0.5f * corner_mass * corner_vel * corner_vel) /
+					m_suspension_travel;
+				if (F_total > stop_force) {
+					F_total = stop_force;
+				}
+			}
 		} else {
 			m_comp_state[i] = 0.0f;
 			m_contact_normal[i] = Vector3(0, 1, 0);
+			m_prev_susp_force[i] = 0.0f;
 		}
 
-				if (i == 0) { front_load = F_total; f_front_total = F_total; m_corner_loads[0] = F_total; }
+		m_airborne[i] = !touching;
+
+		if (i == 0) { front_load = F_total; f_front_total = F_total; m_corner_loads[0] = F_total; }
 		else        { rear_load = F_total; f_rear_total = F_total; m_corner_loads[1] = F_total; }
 	}
 
@@ -224,9 +258,12 @@ void VehicleBodyT2a::step(double p_delta) {
 	const float front_drive = drivetrain_front_torque;
 	const float rear_drive  = drivetrain_rear_torque;
 	
-	// Brakes are calculated from the body input
+	// Brakes from body input + handbrake on rear axle. Bicycle model has
+	// one virtual rear wheel representing both physicals, so no 0.5 split
+	// (drive torque is also summed across the 2 physical wheels).
 	const float brake_front = m_brake_input * m_max_brake_torque * m_brake_bias;
-	const float brake_rear  = m_brake_input * m_max_brake_torque * (1.0f - m_brake_bias);
+	const float brake_rear  = m_brake_input * m_max_brake_torque * (1.0f - m_brake_bias)
+	                        + m_handbrake_input * m_max_handbrake_torque;
 
 	// --- 6. Wheel inputs --
 	WheelInput front_input;
@@ -264,6 +301,45 @@ void VehicleBodyT2a::step(double p_delta) {
 	const bool coasting = (m_throttle < 0.01f && (m_brake_input < 0.01f || h_speed < 0.1f));
 	const float rest_blend = coasting ? Math::clamp(h_speed / 1.4f, 0.0f, 1.0f) : 1.0f;
 
+	// --- TCS/ABS modulation (per axle, matches T2c/T2b logic) ---
+	float mod_front_drive = front_drive;
+	float mod_rear_drive  = rear_drive;
+	float mod_front_brake = brake_front;
+	float mod_rear_brake  = brake_rear;
+
+	constexpr float TCS_GAIN = 15.0f;
+	constexpr float ABS_GAIN = 15.0f;
+
+	float prev_front_slip = m_wheel_outputs[0].slip_ratio;
+	float prev_rear_slip  = m_wheel_outputs[1].slip_ratio;
+	if (vx_body < 0.0f) {
+		prev_front_slip = -prev_front_slip;
+		prev_rear_slip  = -prev_rear_slip;
+	}
+
+	if (m_tcs_enabled && prev_front_slip > m_tcs_slip_threshold) {
+		const float se = prev_front_slip - m_tcs_slip_threshold;
+		mod_front_drive *= Math::clamp(1.0f - se * TCS_GAIN, 0.1f, 1.0f);
+	}
+	if (m_tcs_enabled && prev_rear_slip > m_tcs_slip_threshold) {
+		const float se = prev_rear_slip - m_tcs_slip_threshold;
+		mod_rear_drive *= Math::clamp(1.0f - se * TCS_GAIN, 0.1f, 1.0f);
+	}
+	if (m_abs_enabled && prev_front_slip < -m_abs_slip_threshold) {
+		const float se = -prev_front_slip - m_abs_slip_threshold;
+		mod_front_brake *= Math::clamp(1.0f - se * ABS_GAIN, 0.1f, 1.0f);
+	}
+	if (m_abs_enabled && prev_rear_slip < -m_abs_slip_threshold) {
+		const float se = -prev_rear_slip - m_abs_slip_threshold;
+		mod_rear_brake *= Math::clamp(1.0f - se * ABS_GAIN, 0.1f, 1.0f);
+	}
+
+	// Replace wheel inputs' torque/brake with modded values.
+	front_input.torque = mod_front_drive;
+	front_input.brake_torque = mod_front_brake;
+	rear_input.torque = mod_rear_drive;
+	rear_input.brake_torque = mod_rear_brake;
+
 	WheelOutput front_out, rear_out;
 	if (rest_blend < 0.02f) {
 		front_out = WheelOutput();
@@ -274,8 +350,6 @@ void VehicleBodyT2a::step(double p_delta) {
 		front_out = m_front_tire->step(front_input);
 		rear_out  = m_rear_tire->step(rear_input);
 		if (rest_blend < 1.0f) {
-			// Scale forces by rest_blend. Avoids abrupt force drop
-			// at the threshold (same reason as T2b).
 			front_out.force_x  *= rest_blend;
 			front_out.force_y  *= rest_blend;
 			front_out.moment_z *= rest_blend;
@@ -346,7 +420,7 @@ void VehicleBodyT2a::step(double p_delta) {
 	// Apply gravity and the suspension forces to the actual Y velocity
 	float heave_force = (f_front_total + f_rear_total) - (m_mass * GRAVITY);
 	m_velocity.y += (heave_force / m_mass) * dt;
-	
+
 	// Keep m_heave variables in sync for the HUD / compatibility
 	m_heave_velocity = m_velocity.y;
 	m_heave += m_heave_velocity * dt;
@@ -356,11 +430,44 @@ void VehicleBodyT2a::step(double p_delta) {
 	if (m_heave > MAX_HEAVE) { m_heave = MAX_HEAVE; if (m_heave_velocity > 0.0f) m_heave_velocity = 0.0f; }
 	if (m_heave < -MAX_HEAVE) { m_heave = -MAX_HEAVE; if (m_heave_velocity < 0.0f) m_heave_velocity = 0.0f; }
 
-	// --- 14. Pitch --
-	// The suspension force acts along the contact normal.
-	const float pitch_moment_susp = (f_front_total * m_contact_normal[0].y) * m_cg_to_front
-			- (f_rear_total * m_contact_normal[1].y) * m_cg_to_rear;
-	const float pitch_moment_tire = fx_body * m_cg_height;
+	// --- 14. Pitch ---
+	// Effective CG height for tire-force moment. Auto = actual current
+	// CG height (m_position.y). Override via m_cg_height (base class,
+	// 0=auto, or set for different vehicle archetypes).
+	// CG height above ground, NOT world Y. Using m_position.y is fine on
+	// a track at y=0 but catastrophic on an elevated track (y=20 → 27x
+	// the actual ~0.74 m CG height). Pitch moment from tire force was
+	// multiplied 27x, slamming pitch to the 0.44 clamp on any throttle.
+	// That's the wheelie that then launches the car via the chassis
+	// collider hitting the ground. Compute from wheel geometry: height
+	// above ground = (wheel_radius + travel - comp) - mount_local_y.
+	// Average over grounded wheels only.
+	float cg_h_est = 0.0f;
+	int cg_h_n = 0;
+	for (int i = 0; i < 2; i++) {
+		if (m_comp_state[i] > 0.0f) {
+			cg_h_est += (m_wheel_radius + m_suspension_travel - m_comp_state[i])
+				- m_suspension_mounts[i].y;
+			cg_h_n++;
+		}
+	}
+	const float actual_cg_h = (cg_h_n > 0)
+		? (cg_h_est / (float)cg_h_n)
+		: (m_wheel_radius + m_suspension_travel * 0.5f);
+	const float effective_cg_h = (m_cg_height > 0.0f) ? m_cg_height : actual_cg_h;
+	const float pitch_feel = m_pitch_feel_multiplier;
+
+	// Note: existing suspension arm uses m_cg_to_front/rear (mount
+	// positions from CG), which is correct — that's the lever arm, not
+	// CG height. The tire-force moment below is the one that needed the
+	// CG height correction.
+	// Force is now applied along the same chassis-down axis used to
+	// measure compression. The old normal.y scaling reduced the lever
+	// arm on any slope while the heave term still used full F, which
+	// injected energy and helped the bunny hop.
+	const float pitch_moment_susp = f_front_total * m_cg_to_front
+			- f_rear_total * m_cg_to_rear;
+	const float pitch_moment_tire = fx_body * effective_cg_h * pitch_feel;
 	const float pitch_moment_total = pitch_moment_susp + pitch_moment_tire;
 	const float pitch_accel = pitch_moment_total / m_pitch_inertia;
 	m_pitch_rate += pitch_accel * dt;
@@ -378,12 +485,14 @@ void VehicleBodyT2a::step(double p_delta) {
 	// clamp-vs-rate desync we fixed in T2b: without zeroing, rate
 	// accumulates past the clamp and pitch sticks at the limit for
 	// over a second until the rate bleeds off.
-	if (m_pitch > 0.44f) {
-		m_pitch = 0.44f;
+	// 0.44 rad = 25° — way past real car pitch and enough to bury the box
+	// corner. 0.15 = 8.6°, generous for game feel and keeps box clear.
+	if (m_pitch > 0.15f) {
+		m_pitch = 0.15f;
 		if (m_pitch_rate > 0.0f) m_pitch_rate = 0.0f;
 	}
-	if (m_pitch < -0.44f) {
-		m_pitch = -0.44f;
+	if (m_pitch < -0.15f) {
+		m_pitch = -0.15f;
 		if (m_pitch_rate < 0.0f) m_pitch_rate = 0.0f;
 	}
 
@@ -431,9 +540,18 @@ void VehicleBodyT2a::step(double p_delta) {
 	m_position.z += m_velocity.z * dt;
 	m_position.y += m_velocity.y * dt;
 
-    	// --- 16. Wheel spin (base) --
-	integrate_wheel_spin(0, front_out.force_x, front_drive, brake_front, dt, 2.0f);
-	integrate_wheel_spin(1, rear_out.force_x, rear_drive, brake_rear, dt, 2.0f);
+	// --- 16. Wheel spin (base) — modded torques so TCS/ABS stick ---
+	integrate_wheel_spin(0, front_out.force_x, mod_front_drive, mod_front_brake, dt, 2.0f);
+	integrate_wheel_spin(1, rear_out.force_x, mod_rear_drive, mod_rear_brake, dt, 2.0f);
+
+	// Static idle lock — AFTER integrate so residual tire reaction
+	// cannot re-spin the wheel. Before integrate, reaction torque always
+	// re-added the omega the lock had just zeroed.
+	if (m_throttle < 0.01f && m_brake_input < 0.01f
+			&& m_velocity.length_squared() < 0.09f) {
+		m_omega[0] = 0.0f;
+		m_omega[1] = 0.0f;
+	}
 
 	// --- 17. Safety Net (Fall through map rescue) --
 	if (m_position.y < -10.0f) {
@@ -449,6 +567,7 @@ void VehicleBodyT2a::step(double p_delta) {
 			m_omega[i] = 0.0f;
 		}
 	}
+
 }
 // 
 // Tire selection

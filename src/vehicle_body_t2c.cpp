@@ -19,11 +19,14 @@ constexpr float AIR_DENSITY = 1.225f;
 
 VehicleBodyT2c::VehicleBodyT2c() {
 	m_chassis_collider.instantiate();
-	// Box size: Length = wheelbase + 0.6, Height = 0.8, Width = track + 0.2
 	Vector3 half_extents((m_wheel_base + 0.6f) * 0.5f, 0.4f, (m_track_width + 0.2f) * 0.5f);
-	// Offset: Center of the box is halfway between axles, slightly below the CG
 	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.1f, 0.0f);
 	m_chassis_collider->setup(half_extents, box_offset);
+
+	// Belly plate disabled — box (bottom at -0.5) handles all bottom
+	// collisions. Depth threshold in chassis_collider.cpp marks deep
+	// penetrations (> 5 cm) as stiff, so a belly landing clears in one
+	// frame even without the dedicated shape.
 
 	// Default tires: V2 at all four corners.
 	for (int i = 0; i < 4; i++) {
@@ -275,6 +278,7 @@ void VehicleBodyT2c::step(double p_delta) {
 	}
 
 	// Precompute per-wheel drive and brake torques once per tick.
+	const float handbrake_per_rear_wheel = m_handbrake_input * m_max_handbrake_torque * 0.5f;
 	float drive_per_wheel[4];
 	float brake_per_wheel[4];
 	for (int i = 0; i < 4; i++) {
@@ -282,6 +286,9 @@ void VehicleBodyT2c::step(double p_delta) {
 
 		const float bias = (i < 2) ? m_brake_bias : (1.0f - m_brake_bias);
 		brake_per_wheel[i] = m_brake_input * m_max_brake_torque * bias;
+		if (i >= 2) {
+			brake_per_wheel[i] += handbrake_per_rear_wheel;
+		}
 	}
 
 	CornerConfigT2c *configs[4] = {
@@ -463,7 +470,9 @@ void VehicleBodyT2c::step(double p_delta) {
 	// stable at any scheduler frequency; the cast in PASS 1 still runs once
 	// per tick (measurement rate), which is all it needs. Cap of 8 bounds
 	// cost: worst case (dt = 0.2 s) still gives 40 Hz, w*dt = 0.4 — stable.
-	int sub_count = (int)std::ceil(dt * 240.0f);
+	// round(), not ceil(): float(1/60)*240 = 4.0000002, ceil gives 5
+	// substeps (300 Hz) instead of intended 4 (240 Hz). round gives 4.
+	int sub_count = (int)std::round(dt * 240.0f);
 	sub_count = Math::clamp(sub_count, 1, 8);
 	const float sub_dt = dt / (float)sub_count;
 
@@ -590,7 +599,13 @@ void VehicleBodyT2c::step(double p_delta) {
 			constexpr float TCS_GAIN = 15.0f;
 			constexpr float ABS_GAIN = 15.0f;
 
-			if (m_tcs_enabled && prev_slip > m_tcs_slip_threshold) {
+			// Skip TCS while launch control is active — drivetrain is
+			// already capping torque to prevent spin. TCS here would
+			// double-cut and stall the launch.
+			const bool launch_active = m_drivetrain.is_valid()
+					&& m_drivetrain->is_launch_control_active();
+
+			if (m_tcs_enabled && !launch_active && prev_slip > m_tcs_slip_threshold) {
 				const float slip_excess = prev_slip - m_tcs_slip_threshold;
 				const float reduction = Math::clamp(1.0f - (slip_excess * TCS_GAIN), 0.1f, 1.0f);
 				mod_drive_torque *= reduction;

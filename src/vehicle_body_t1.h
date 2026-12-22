@@ -62,6 +62,26 @@ public:
 
 	void set_yaw(float p_yaw) override { m_yaw = p_yaw; m_yaw_rate = 0.0f; }
 
+	// Chassis box setters. CarVisual.SetTarget calls these via HasMethod
+	// to install the same small box the T2a/T2b tiers use. Without these
+	// bindings, T1 keeps the constructor's tall box (bottom at CG - 0.5)
+	// while its CG sits only 0.39 above ground — the box penetrates by
+	// 11 cm, chassis collider fires every frame, friction eats tire
+	// force, and T1 can't accelerate. Same bug fixed for T2a/T2b by
+	// their smaller box; T1 never got the fix because it didn't bind
+	// these setters.
+	void set_chassis_box_extents(const Vector3& p_extents) {
+		Vector3 offset = m_chassis_collider->get_local_offset();
+		m_chassis_collider->setup_simple(p_extents, offset);
+	}
+	Vector3 get_chassis_box_extents() const { return m_chassis_collider->get_half_extents(); }
+
+	void set_chassis_box_offset(const Vector3& p_offset) {
+		Vector3 extents = m_chassis_collider->get_half_extents();
+		m_chassis_collider->setup_simple(extents, p_offset);
+	}
+	Vector3 get_chassis_box_offset() const { return m_chassis_collider->get_local_offset(); }
+
 
 	// Tire selection
 	int get_corner_count() const override { return 2; }

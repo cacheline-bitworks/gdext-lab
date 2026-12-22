@@ -21,9 +21,12 @@ void DrivetrainBase::_bind_methods() {
 
     ClassDB::bind_method(D_METHOD("get_engine_rpm"),     &DrivetrainBase::get_engine_rpm);
     ClassDB::bind_method(D_METHOD("get_engine_load"),    &DrivetrainBase::get_engine_load);
+    ClassDB::bind_method(D_METHOD("get_engine_torque"),  &DrivetrainBase::get_engine_torque);
     ClassDB::bind_method(D_METHOD("get_turbo_pressure"), &DrivetrainBase::get_turbo_pressure);
     ClassDB::bind_method(D_METHOD("get_engine_state"),   &DrivetrainBase::get_engine_state);
     ClassDB::bind_method(D_METHOD("get_wheel_torque", "index"), &DrivetrainBase::get_wheel_torque);
+    // Read-only inspector exposure. Empty setter = no edit in Inspector.
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_torque"), "", "get_engine_torque");
 
     // Capability queries — external code uses these to know what's installed.
     ClassDB::bind_method(D_METHOD("has_gearbox"), &DrivetrainBase::has_gearbox);
@@ -42,6 +45,7 @@ void DrivetrainBase::set_clutch(float p_clutch) {
 
 float DrivetrainBase::get_engine_rpm() const { return m_last_result.engine_rpm; }
 float DrivetrainBase::get_engine_load() const { return m_last_result.engine_load; }
+float DrivetrainBase::get_engine_torque() const { return m_last_result.engine_torque; }
 float DrivetrainBase::get_turbo_pressure() const { return m_last_result.turbo_pressure; }
 int   DrivetrainBase::get_engine_state() const { return (int)m_last_result.engine_state; }
 float DrivetrainBase::get_wheel_torque(int p_index) const {

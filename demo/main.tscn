@@ -20,6 +20,7 @@ sky_material = SubResource("ProceduralSkyMaterial_7mycd")
 background_mode = 2
 sky = SubResource("Sky_272bh")
 ambient_light_source = 3
+glow_enabled = true
 
 [sub_resource type="PrismMesh" id="PrismMesh_1bvp3"]
 left_to_right = 0.2
@@ -45,16 +46,27 @@ size = Vector2(10, 1000)
 resource_name = "W222 - Car Color"
 cull_mode = 2
 albedo_color = Color(0.825948, 0.842793, 0.893327, 1)
+metallic = 0.71
 roughness = 0.1
 emission_enabled = true
+rim_enabled = true
+rim = 0.29
+rim_tint = 0.56
+anisotropy_enabled = true
+ao_enabled = true
+ao_light_affect = 0.1
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_qo8h7"]
 resource_name = "W222 - Chrome"
 cull_mode = 2
-albedo_color = Color(0.906332, 0.906332, 0.906332, 1)
+albedo_color = Color(0.0936696, 0.0936693, 0.0936692, 1)
 metallic = 1.0
+metallic_specular = 0.83
 roughness = 0.1
 emission_enabled = true
+rim_enabled = true
+anisotropy_enabled = true
+anisotropy = 0.32
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_uiqbe"]
 resource_name = "W222 - Pure Black"
@@ -64,9 +76,20 @@ emission_enabled = true
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_u5mqn"]
 resource_name = "W222 - Glass - Polarized"
-transparency = 4
-cull_mode = 2
+transparency = 1
+blend_mode = 1
+depth_draw_mode = 1
+albedo_color = Color(0.341584, 0.341584, 0.341584, 1)
 metallic = 1.0
+metallic_specular = 0.0
+roughness = 0.0
+rim_enabled = true
+rim_tint = 1.0
+clearcoat_roughness = 0.0
+anisotropy_enabled = true
+anisotropy = -0.19
+ao_enabled = true
+backlight = Color(0.955963, 0.955963, 0.955963, 1)
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_4isgb"]
 resource_name = "W222 - Photo Textures"
@@ -78,14 +101,16 @@ emission_enabled = true
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_pirmi"]
 resource_name = "W222 - Photo Textures Rough 0"
 cull_mode = 2
+albedo_color = Color(0.672064, 0.672064, 0.672064, 1)
 albedo_texture = ExtResource("6_4c57u")
 roughness = 0.0
 emission_enabled = true
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_owe8h"]
 resource_name = "W222 - Glossy Black"
+blend_mode = 4
 cull_mode = 2
-albedo_color = Color(0.0999943, 0.0999943, 0.0999943, 1)
+albedo_color = Color(0.109602, 0.100466, 0.0636522, 1)
 metallic = 0.8
 roughness = 0.2
 emission_enabled = true
@@ -99,12 +124,27 @@ emission_enabled = true
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_maer5"]
 resource_name = "W222 - Glass - Tint"
-transparency = 4
+transparency = 1
+blend_mode = 1
 cull_mode = 2
-metallic = 1.0
+depth_draw_mode = 1
+albedo_color = Color(0.0019614, 0.230392, 0.384122, 1)
+metallic_specular = 0.88
+roughness = 0.0
+rim_enabled = true
+rim_tint = 0.25
+clearcoat = 0.0
+clearcoat_roughness = 0.18
+anisotropy_enabled = true
+anisotropy = -0.4
+ao_enabled = true
+ao_light_affect = 1.0
+refraction_scale = 1.0
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_334t0"]
 resource_name = "W222 - Window Borders"
+transparency = 1
+blend_mode = 2
 cull_mode = 2
 albedo_color = Color(0, 0, 0, 1)
 emission_enabled = true
@@ -1149,7 +1189,7 @@ shadow_mesh = SubResource("ArrayMesh_qklvk")
 
 [node name="main" type="Node3D"]
 script = ExtResource("1_lquwl")
-F1Mass = 1200.0
+F1Mass = 1800.0
 F1Friction = 1.5
 F1AeroBalance = 0.0
 F1DownforceCoefficient = 0.9
@@ -1174,7 +1214,6 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 7.21)
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.329147, 0.944279, 0, -0.944279, 0.329147, 0, 1.35174, 0)
 light_energy = 0.8
-shadow_enabled = true
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Environment_5vw27")
@@ -1182,16 +1221,16 @@ environment = SubResource("Environment_5vw27")
 [node name="Camera3D" type="Camera3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.14478, 3.1621, 47.9991)
 script = ExtResource("5_kek77")
+Mode = 2
 LookHeight = 0.7
 Distance = 6.0
-ChasePosSpeed = 3.0
-ChaseLookSpeed = 7.0
+BaseFov = 70.0
 MaxFov = 80.0
 FovSpeedRefMs = 70.0
+CockpitHeight = 1.2
+InteriorHeight = 1.0
 OrbitRadius = 5.0
 OrbitHeight = 2.0
-CockpitForward = 1.5
-CockpitHeight = 1.0
 
 [node name="SimulationScheduler" type="SimulationScheduler" parent="."]
 
@@ -1268,6 +1307,7 @@ mesh = SubResource("PlaneMesh_vivmo")
 skeleton = NodePath("../CollisionShape3D")
 
 [node name="CarVisual" type="Node3D" parent="."]
+process_priority = -10
 process_physics_priority = 10
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0)
 script = ExtResource("4_1bvp3")
@@ -1275,11 +1315,20 @@ WheelBase = 3.3
 TrackWidth = 1.7
 RideHeight = 0.1
 WheelRadius = 0.25
+SuspensionTravel = 0.2
 BoxHalfExtents = Vector3(2.4, 0.4, 0.8)
-BoxOffset = Vector3(0, 0.5, 0.05)
+BoxOffset = Vector3(0, 0.5, 0.007)
 DrawCollisionBox = false
 ShowHArchitecture = false
 ShowSuspensionDebug = false
+ShowLightDebug = false
+ShowWheelRadiusDebug = false
+HeadlightLocalOffset = Vector3(2.2, 0.5, 0.7)
+TailLightLocalOffset = Vector3(-2.6, 0.6, 0.67)
+ReverseLightLocalOffset = Vector3(-2.7, 0.2, 0.6)
+ThirdBrakeLocalOffset = Vector3(-2.7, 0.7, -0.02)
+HeadlightBulbSize = Vector3(0.04, 0.08, 0.1)
+TailLightSize = Vector3(0.04, 0.04, 0.04)
 AutoFixTransforms = false
 FL_WheelMeshEulerDeg = Vector3(0, 0, 0)
 FR_WheelMeshEulerDeg = Vector3(0, 0, 0)

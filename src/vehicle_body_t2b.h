@@ -17,8 +17,8 @@ using namespace godot;
 // 
 struct CornerConfig {
 	float spring_rate = 35000.0f; // Softened  for raycast stability at test
-	float damper_bump = 4500.0f;
-	float damper_rebound = 6000.0f;
+	float damper_bump = 2500.0f;
+	float damper_rebound = 4000.0f;
 };
 
 // 
@@ -32,7 +32,6 @@ class VehicleBodyT2b : public VehicleBody {
 	std::vector<ChassisContact> m_frame_contacts;
 
 	// Chassis-specific
-	float m_cg_height = 0.5f;
 	float m_yaw = 0.0f;
 	float m_yaw_rate = 0.0f;
 	float m_heave = 0.0f;
@@ -85,6 +84,15 @@ class VehicleBodyT2b : public VehicleBody {
 	// inject an explosive force. THE phantom-force fix.
 	float m_prev_susp_force[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
+	// True when this corner was airborne on the previous tick.
+	// Used by the landing-energy cap: a wheel that has just re-contacted
+	// may only apply enough force to stop its vertical closing velocity,
+	// never the full spring energy it accumulated while airborne.
+	bool m_airborne[4] = { true, true, true, true };
+	// Ticks since last valid contact, per corner. Used to bridge
+	// single-tick ray dropouts without resetting the landing cap.
+	int m_miss_ticks[4] = { 0, 0, 0, 0 };
+
 	// Debug Data
 	Vector3 m_dbg_ray_start[4] = {};
 	Vector3 m_dbg_ray_end[4] = {};
@@ -94,6 +102,20 @@ class VehicleBodyT2b : public VehicleBody {
 
 	// Tires (order: FL, FR, RL, RR). Abstract base for runtime selection.
 	Ref<TireModel> m_tires[4];
+	
+		// Per-wheel smoothed TCS torque multiplier. 1.0 = full torque,
+	// lower = reduced. Smoothed over ~5 Hz so TCS doesn't snap on/off
+	// every frame — prevents RPM wobble from abrupt torque steps.
+	float m_tcs_blend[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+	// Idle suspension fade: 0 = normal driving, 1 = fully parked.
+	// Blends compression toward static equilibrium and zeros dynamic
+	// velocity/damper force so raycast noise cannot inject phantom
+	// forces at idle.
+	float m_idle_blend = 0.0f;
+
+	// Diagnostic flag — toggle from C# via set_debug_enabled(true)
+	bool m_debug_enabled = false;
 
 protected:
 	static void _bind_methods();
@@ -112,6 +134,11 @@ public:
 	float get_pitch_rate() const;
 	float get_roll() const;
 	float get_roll_rate() const;
+
+
+
+	void set_debug_enabled(bool p_enabled) { m_debug_enabled = p_enabled; }
+	bool get_debug_enabled() const { return m_debug_enabled; }
 
 	float get_corner_load(int p_index) const;
 	float get_corner_compression(int p_index) const;

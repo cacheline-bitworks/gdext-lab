@@ -33,7 +33,6 @@ class VehicleBodyT2a : public VehicleBody {
 	GDCLASS(VehicleBodyT2a, VehicleBody)
 
 	// T2a-specific state
-	float m_cg_height = 0.5f;
 	float m_yaw = 0.0f;
 	float m_yaw_rate = 0.0f;
 	float m_heave = 0.0f;
@@ -54,10 +53,19 @@ class VehicleBodyT2a : public VehicleBody {
 	std::vector<ChassisContact> m_frame_contacts;
 
 	// -- RAYCAST SUSPENSION --
+	// Raycast / suspension state
 	Ref<PhysicsRayQueryParameters3D> m_ray_queries[2];
 	float m_comp_state[2] = {0.0f, 0.0f};
 	Vector3 m_contact_normal[2] = { Vector3(0,1,0), Vector3(0,1,0) };
+	// Slew-limit memory for per-axle suspension force (see step()).
+	// 4 entries so indexing is safe across bicycle/4-wheel styles; T2a
+	// only uses indices 0 (front axle) and 1 (rear axle).
+	float m_prev_susp_force[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	float m_corner_loads[2] = {0.0f, 0.0f};
+
+	// True when this axle was airborne on the previous tick.
+	// Used by the landing-energy cap, same pattern as T2b.
+	bool m_airborne[2] = { true, true };
 
 	// Debug Data
 	Vector3 m_dbg_ray_start[2] = {};
@@ -129,7 +137,9 @@ public:
 	void set_yaw(float p_yaw) override { m_yaw = p_yaw; m_yaw_rate = 0.0f; }
 
 	float get_steer_angle_for_corner(int p_index) const {
-		return (p_index < 2) ? (m_steer_input * m_max_steer_angle) : 0.0f;
+		// Bicycle model: 0 = front axle (steered), 1 = rear (fixed).
+		// Old `p_index < 2` steered both axles → all 4 visual wheels turned.
+		return (p_index == 0) ? (m_steer_input * m_max_steer_angle) : 0.0f;
 	}
 
 	// Debug Accessors

@@ -1,0 +1,9 @@
+[gd_scene load_steps=2 format=3 uid="uid://blvwcjtnjd48"]
+
+[ext_resource type="PackedScene" uid="uid://cfmfvlgqo1mdc" path="res://gta_corvette.glb" id="1_37kl0"]
+
+[node name="Node3D" type="Node3D"]
+
+[node name="gta_corvette" parent="." instance=ExtResource("1_37kl0")]
+
+[editable path="gta_corvette"]

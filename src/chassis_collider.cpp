@@ -10,6 +10,8 @@ void ChassisCollider::_bind_methods() {}
 
 ChassisCollider::ChassisCollider() {
     m_box_shape.instantiate();
+    m_belly_shape.instantiate();
+    m_belly_enabled = false;  // disabled — box now handles belly landings via depth
     m_front_bumper.instantiate();
     m_rear_bumper.instantiate();
     m_roof_sphere.instantiate();
@@ -25,12 +27,32 @@ void ChassisCollider::setup_simple(const Vector3 &p_half_extents, const Vector3 
     m_box_shape->set_size(p_half_extents * 2.0f);
     m_local_offset_from_cg = p_local_offset;
     m_is_simple = true;
+
+    // Belly plate: same X/Z footprint as the box (slight overhang),
+    // thickness = m_belly_thickness. Its vertical position is derived
+    // from m_belly_bottom_offset at query time (see query_world).
+    const float belly_overhang = 0.04f;
+    Vector3 belly_half = Vector3(
+        p_half_extents.x + belly_overhang,
+        m_belly_thickness * 0.5f,
+        p_half_extents.z + belly_overhang
+    );
+    m_belly_shape->set_size(belly_half * 2.0f);
 }
 
 void ChassisCollider::setup(const Vector3 &p_half_extents, const Vector3 &p_local_offset) {
     m_is_simple = false;
     m_box_shape->set_size(p_half_extents * 2.0f);
     m_local_offset_from_cg = p_local_offset;
+
+    // Belly plate: same as setup_simple.
+    const float belly_overhang = 0.04f;
+    Vector3 belly_half = Vector3(
+        p_half_extents.x + belly_overhang,
+        m_belly_thickness * 0.5f,
+        p_half_extents.z + belly_overhang
+    );
+    m_belly_shape->set_size(belly_half * 2.0f);
 
     // A bumper is a capsule laid horizontally. The radius is the thickness
     // (height) of the bumper. The height (length) is the car's width.
@@ -61,7 +83,8 @@ void ChassisCollider::_add_contact(std::vector<ChassisContact> &r_contacts,
                                    const Vector3 &p_point,
                                    const Vector3 &p_normal,
                                    float p_depth,
-                                   bool p_predictive) {
+                                   bool p_predictive,
+                                   bool p_stiff) {
     if (r_contacts.size() >= 24) return;
 
     // Merge duplicates: box nose + bumper sphere reporting the same wall.
@@ -78,6 +101,9 @@ void ChassisCollider::_add_contact(std::vector<ChassisContact> &r_contacts,
                 c.depth = p_depth;
                 c.predictive = c.predictive && p_predictive; // real beats predictive
             }
+            // Sticky stiff: once stiff (belly), stays stiff even if a
+            // shallower box contact merges into this slot.
+            if (p_stiff) c.stiff = true;
             return;
         }
     }
@@ -87,6 +113,7 @@ void ChassisCollider::_add_contact(std::vector<ChassisContact> &r_contacts,
     c.normal_world = p_normal;
     c.depth = p_depth;
     c.predictive = p_predictive;
+    c.stiff = p_stiff;
     r_contacts.push_back(c);
 }
 
@@ -96,7 +123,8 @@ void ChassisCollider::_probe_shape(PhysicsDirectSpaceState3D *p_space,
                                    const Basis &p_orient,
                                    const Vector3 &p_motion,
                                    const Vector3 &p_cg_pos,
-                                   std::vector<ChassisContact> &r_contacts) const {
+                                   std::vector<ChassisContact> &r_contacts,
+                                   bool p_stiff) const {
     // ---------------------------------------------------------------
     // Phase A: rest probe at the CURRENT pose.
     // Catches resting contact AND penetration that already happened —
@@ -120,7 +148,7 @@ void ChassisCollider::_probe_shape(PhysicsDirectSpaceState3D *p_space,
                 Vector3 n = rest_normal; // already points away from obstacle, toward us
                 if (n.dot(p_cg_pos - on_shape) < 0.0f) n = -n; // deep-embed safety flip
 
-                _add_contact(r_contacts, on_shape, n, depth, false);
+                _add_contact(r_contacts, on_shape, n, depth, false, p_stiff);
             }
         }
     }
@@ -155,7 +183,7 @@ void ChassisCollider::_probe_shape(PhysicsDirectSpaceState3D *p_space,
                 Vector3 n = rest_normal;
                 if (n.dot(p_cg_pos - on_shape) < 0.0f) n = -n;
 
-                _add_contact(r_contacts, on_shape, n, depth, true);
+                _add_contact(r_contacts, on_shape, n, depth, true, p_stiff);
             }
         }
     }
@@ -181,6 +209,21 @@ void ChassisCollider::query_world(RID p_space_rid, RID p_exclude_rid,
     m_query->set_exclude(exclude);
 
     _probe_shape(space, m_box_shape, box_world_pos, orient, motion, p_cg_pos, r_contacts);
+
+    // Belly plate probe — anti-sink armor. Its bottom sits at
+    // m_belly_bottom_offset in CG-relative Y (typically max-compression
+    // wheel bottom). Contacts are marked stiff: resolve uses full
+    // baumgarte (1.0) and huge max_push (2.0 m) so a deep belly
+    // penetration clears in 1-2 frames instead of slowly creeping up.
+    // Normally idle: at equilibrium the plate is ~5-20 cm above ground.
+    if (m_belly_enabled) {
+        const float belly_half_h = m_belly_shape->get_size().y * 0.5f;
+        const float belly_center_y = m_belly_bottom_offset + belly_half_h;
+        const Vector3 belly_local = Vector3(
+            m_local_offset_from_cg.x, belly_center_y, m_local_offset_from_cg.z);
+        const Vector3 belly_world = p_cg_pos + orient.xform(belly_local);
+        _probe_shape(space, m_belly_shape, belly_world, orient, motion, p_cg_pos, r_contacts, true);
+    }
 
     if (m_is_simple) return; // Skip bumpers/spheres for T1/T2a
 
@@ -264,10 +307,14 @@ void ChassisCollider::resolve_contacts(const std::vector<ChassisContact> &p_cont
                 const float kt = inv_mass + rxt_b.dot(p_inv_inertia * rxt_b);
 
                 float jt = -vt_len / kt;
-                
-                // Use the standard chassis friction. The "soap" effect was
-                // caused by zeroing this out on flat ground/roofs.
-                const float max_f = p_friction * m_accum[i];
+
+                // Deep penetration (> 5 cm) = belly landing tier.
+                // 2× friction there, normal everywhere else. Replaces
+                // the old belly plate's stiff flag.
+                constexpr float DEEP_DEPTH_THRESHOLD = 0.05f;
+                const bool is_stiff = c.stiff || c.depth > DEEP_DEPTH_THRESHOLD;
+                const float eff_friction = is_stiff ? p_friction * 2.0f : p_friction;
+                const float max_f = eff_friction * m_accum[i];
                 jt = CLAMP(jt, -max_f, max_f);
 
                 const Vector3 f_imp = vt * jt;
@@ -297,19 +344,27 @@ void ChassisCollider::apply_positional_correction(const std::vector<ChassisConta
     Vector3 pw(0, 0, 0); // pseudo angular velocity (body frame)
 
     m_accum.assign(n, 0.0f);
+    bool any_stiff = false;
 
     for (int iter = 0; iter < 2; ++iter) {
         for (int i = 0; i < n; ++i) {
             const ChassisContact &c = p_contacts[i];
             if (c.depth <= p_slop) continue; // predictive contacts have ~0 depth
 
+            // Depth-based stiff: any contact deeper than 5 cm is
+            // treated as a belly landing — full baumgarte + big push.
+            // Shallow contacts keep the gentle baumgarte.
+            constexpr float DEEP_DEPTH_THRESHOLD = 0.05f;
+            const bool is_stiff = c.stiff || c.depth > DEEP_DEPTH_THRESHOLD;
+            if (is_stiff) any_stiff = true;
+
             const Vector3 r = c.point_world - r_position;
             const Vector3 omega_w = orient.xform(pw);
             const Vector3 v = pv + omega_w.cross(r);
             const float vn = v.dot(c.normal_world);
 
-            // Baumgarte target expressed as a pseudo separating velocity.
-            const float target = (c.depth - p_slop) * p_baumgarte / p_dt;
+            const float eff_baum = is_stiff ? 1.0f : p_baumgarte;
+            const float target = (c.depth - p_slop) * eff_baum / p_dt;
 
             const Vector3 rxn = r.cross(c.normal_world);
             const Vector3 rxn_b = inv_orient.xform(rxn);
@@ -327,9 +382,13 @@ void ChassisCollider::apply_positional_correction(const std::vector<ChassisConta
     }
 
     // Integrate pseudo-velocities into a capped real displacement.
+    // Stiff (belly) contacts lift the cap by 10x so deep penetration
+    // can be resolved in a single frame instead of crawling out at
+    // p_max_push (0.05 m/frame in T2b = 17 frames for 0.83 m depth).
     Vector3 dp = pv * p_dt;
     const float lin = dp.length();
-    if (lin > p_max_push) dp *= (p_max_push / lin);
+    const float eff_max_push = any_stiff ? p_max_push * 10.0f : p_max_push;
+    if (lin > eff_max_push) dp *= (eff_max_push / lin);
     r_position += dp;
 
     const  float MAX_TILT = Math::deg_to_rad(8.0f); // rad per frame
@@ -353,7 +412,17 @@ void ChassisCollider::apply_positional_correction(const std::vector<ChassisConta
     Vector3 total(0, 0, 0);
     for (const ChassisContact &c : p_contacts) {
         if (c.depth <= p_slop) continue;
-        total += c.normal_world * MIN((c.depth - p_slop) * p_baumgarte, p_max_push);
+        // Stiff (belly) contacts: full baumgarte + 4x max_push. Clears a
+        // deep belly penetration in one frame. Without this, T2c's
+        // 0.5 m cap / 0.2 baumgarte would still clear 0.83 m of belly
+        // penetration in ~5 frames — car visible underground for 0.08s.
+        // With stiff: push = min((depth-slop)*1.0, 2.0) = full depth in
+        // one frame.
+        constexpr float DEEP_DEPTH_THRESHOLD = 0.05f;
+        const bool is_stiff = c.stiff || c.depth > DEEP_DEPTH_THRESHOLD;
+        const float eff_baum = is_stiff ? 1.0f : p_baumgarte;
+        const float eff_max = is_stiff ? p_max_push * 4.0f : p_max_push;
+        total += c.normal_world * MIN((c.depth - p_slop) * eff_baum, eff_max);
     }
     r_position += total;
 }

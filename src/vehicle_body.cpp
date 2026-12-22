@@ -22,8 +22,13 @@ void VehicleBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_drivetrain"), &VehicleBody::get_drivetrain);
 	ClassDB::bind_method(D_METHOD("get_engine_rpm"), &VehicleBody::get_engine_rpm);
 	ClassDB::bind_method(D_METHOD("get_engine_load"), &VehicleBody::get_engine_load);
+	ClassDB::bind_method(D_METHOD("get_engine_torque"), &VehicleBody::get_engine_torque);
 	ClassDB::bind_method(D_METHOD("get_turbo_pressure"), &VehicleBody::get_turbo_pressure);
 	ClassDB::bind_method(D_METHOD("get_engine_state"), &VehicleBody::get_engine_state);
+	// Read-only inspector exposure
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_torque"), "", "get_engine_torque");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_rpm"),    "", "get_engine_rpm");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_load"),   "", "get_engine_load");
 
 	// Inputs
 	ClassDB::bind_method(D_METHOD("set_throttle", "value"), &VehicleBody::set_throttle);
@@ -37,6 +42,22 @@ void VehicleBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_steer", "value"), &VehicleBody::set_steer);
 	ClassDB::bind_method(D_METHOD("get_steer"), &VehicleBody::get_steer);
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "steer"), "set_steer", "get_steer");
+
+	// Brake torque readback
+	ClassDB::bind_method(D_METHOD("get_brake_torque_total"), &VehicleBody::get_brake_torque_total);
+	ClassDB::bind_method(D_METHOD("get_brake_torque_front"), &VehicleBody::get_brake_torque_front);
+	ClassDB::bind_method(D_METHOD("get_brake_torque_rear"),  &VehicleBody::get_brake_torque_rear);
+	// Read-only inspector exposure
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "brake_torque_total"), "", "get_brake_torque_total");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "brake_torque_front"), "", "get_brake_torque_front");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "brake_torque_rear"),  "", "get_brake_torque_rear");
+
+	ClassDB::bind_method(D_METHOD("set_handbrake_input", "value"), &VehicleBody::set_handbrake_input);
+	ClassDB::bind_method(D_METHOD("get_handbrake_input"), &VehicleBody::get_handbrake_input);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "handbrake_input"), "set_handbrake_input", "get_handbrake_input");
+
+	ClassDB::bind_method(D_METHOD("set_max_handbrake_torque", "torque"), &VehicleBody::set_max_handbrake_torque);
+	ClassDB::bind_method(D_METHOD("get_max_handbrake_torque"), &VehicleBody::get_max_handbrake_torque);
 
 	ClassDB::bind_method(D_METHOD("set_aero_balance", "val"), &VehicleBody::set_aero_balance);
 	ClassDB::bind_method(D_METHOD("get_aero_balance"), &VehicleBody::get_aero_balance);
@@ -54,6 +75,15 @@ void VehicleBody::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_max_engine_torque", "torque"), &VehicleBody::set_max_engine_torque);
 	ClassDB::bind_method(D_METHOD("get_max_engine_torque"), &VehicleBody::get_max_engine_torque);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_engine_torque"), "set_max_engine_torque", "get_max_engine_torque");
+
+	ClassDB::bind_method(D_METHOD("set_max_brake_torque", "torque"), &VehicleBody::set_max_brake_torque);
+	ClassDB::bind_method(D_METHOD("get_max_brake_torque"), &VehicleBody::get_max_brake_torque);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_brake_torque"), "set_max_brake_torque", "get_max_brake_torque");
+
+	ClassDB::bind_method(D_METHOD("set_max_steer_angle", "angle"), &VehicleBody::set_max_steer_angle);
+	ClassDB::bind_method(D_METHOD("get_max_steer_angle"), &VehicleBody::get_max_steer_angle);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_steer_angle"), "set_max_steer_angle", "get_max_steer_angle");
 
 	ClassDB::bind_method(D_METHOD("set_cg_to_front", "cg"), &VehicleBody::set_cg_to_front);
 	ClassDB::bind_method(D_METHOD("get_cg_to_front"), &VehicleBody::get_cg_to_front);
@@ -66,6 +96,20 @@ void VehicleBody::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_base_friction", "friction"), &VehicleBody::set_base_friction);
 	ClassDB::bind_method(D_METHOD("get_base_friction"), &VehicleBody::get_base_friction);
+
+	ClassDB::bind_method(D_METHOD("set_cg_height", "height"), &VehicleBody::set_cg_height);
+	ClassDB::bind_method(D_METHOD("get_cg_height"), &VehicleBody::get_cg_height);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cg_height"), "set_cg_height", "get_cg_height");
+
+	ClassDB::bind_method(D_METHOD("set_pitch_feel_multiplier", "mult"), &VehicleBody::set_pitch_feel_multiplier);
+	ClassDB::bind_method(D_METHOD("get_pitch_feel_multiplier"), &VehicleBody::get_pitch_feel_multiplier);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "pitch_feel_multiplier"),
+		"set_pitch_feel_multiplier", "get_pitch_feel_multiplier");
+
+	ClassDB::bind_method(D_METHOD("set_roll_feel_multiplier", "mult"), &VehicleBody::set_roll_feel_multiplier);
+	ClassDB::bind_method(D_METHOD("get_roll_feel_multiplier"), &VehicleBody::get_roll_feel_multiplier);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "roll_feel_multiplier"),
+		"set_roll_feel_multiplier", "get_roll_feel_multiplier");
 
 	// ABS
 	ClassDB::bind_method(D_METHOD("set_abs_enabled", "enabled"), &VehicleBody::set_abs_enabled);
@@ -134,6 +178,10 @@ float VehicleBody::get_engine_load() const {
 	return m_drivetrain.is_valid() ? m_drivetrain->get_engine_load() : 0.0f;
 }
 
+float VehicleBody::get_engine_torque() const {
+	return m_drivetrain.is_valid() ? m_drivetrain->get_engine_torque() : 0.0f;
+}
+
 float VehicleBody::get_turbo_pressure() const {
 	return m_drivetrain.is_valid() ? m_drivetrain->get_turbo_pressure() : 0.0f;
 }
@@ -165,6 +213,20 @@ void VehicleBody::set_steer(float p_val) {
 	m_steer_input = p_val < -1.0f ? -1.0f : (p_val > 1.0f ? 1.0f : p_val);
 }
 float VehicleBody::get_steer() const { return m_steer_input; }
+
+void VehicleBody::set_handbrake_input(float p_val) {
+	if (std::isnan(p_val)) return;
+	m_handbrake_input = p_val < 0.0f ? 0.0f : (p_val > 1.0f ? 1.0f : p_val);
+}
+float VehicleBody::get_handbrake_input() const { return m_handbrake_input; }
+
+void VehicleBody::set_max_handbrake_torque(float p_val) {
+	if (std::isnan(p_val)) return;
+	if (p_val < 0.0f) p_val = 0.0f;
+	if (p_val > 50000.0f) p_val = 50000.0f;
+	m_max_handbrake_torque = p_val;
+}
+float VehicleBody::get_max_handbrake_torque() const { return m_max_handbrake_torque; }
 
 //
 // Reset to a clean stop.
@@ -377,6 +439,24 @@ float VehicleBody::get_max_engine_torque() const {
 	return m_max_engine_torque;
 }
 
+void VehicleBody::set_max_brake_torque(float p_val) {
+	if (std::isnan(p_val)) return;
+	if (p_val < 0.0f) p_val = 0.0f;
+	if (p_val > 50000.0f) p_val = 50000.0f;
+	m_max_brake_torque = p_val;
+}
+float VehicleBody::get_max_brake_torque() const { return m_max_brake_torque; }
+
+void VehicleBody::set_max_steer_angle(float p_val) {
+	if (std::isnan(p_val)) return;
+	// 0.25 rad ≈ 14° (typical passenger car), 0.5 rad ≈ 29° (sporty),
+	// 1.0 rad ≈ 57° (kart). Above ~1.0 breaks Ackermann geometry.
+	if (p_val < 0.0f) p_val = 0.0f;
+	if (p_val > 1.0f) p_val = 1.0f;
+	m_max_steer_angle = p_val;
+}
+float VehicleBody::get_max_steer_angle() const { return m_max_steer_angle; }
+
 float VehicleBody::get_mass() const { return m_mass; }
 
 void VehicleBody::set_cg_to_front(float p_cg) {
@@ -474,5 +554,25 @@ void VehicleBody::set_aero_balance(float p_val) {
 float VehicleBody::get_aero_balance() const {
 	return m_aero_balance;
 }
+
+void VehicleBody::set_cg_height(float p_val) {
+	if (std::isnan(p_val)) return;
+	// 0 = auto (use m_position.y). Positive = fixed override. Cap at 3m
+	// (semi-truck scale) — above that is tuning nonsense.
+	m_cg_height = Math::clamp(p_val, 0.0f, 3.0f);
+}
+float VehicleBody::get_cg_height() const { return m_cg_height; }
+
+void VehicleBody::set_pitch_feel_multiplier(float p_val) {
+	if (std::isnan(p_val)) return;
+	m_pitch_feel_multiplier = Math::clamp(p_val, 0.0f, 4.0f);
+}
+float VehicleBody::get_pitch_feel_multiplier() const { return m_pitch_feel_multiplier; }
+
+void VehicleBody::set_roll_feel_multiplier(float p_val) {
+	if (std::isnan(p_val)) return;
+	m_roll_feel_multiplier = Math::clamp(p_val, 0.0f, 4.0f);
+}
+float VehicleBody::get_roll_feel_multiplier() const { return m_roll_feel_multiplier; }
 
 void VehicleBody::set_yaw(float) {}

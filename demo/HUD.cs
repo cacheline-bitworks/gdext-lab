@@ -32,10 +32,17 @@ public partial class HUD : CanvasLayer
 	private Label _absPill = null!;
 	private Label _tcsPill = null!;
 	private Label _diffPill = null!;
+	private Label _lcPill = null!;
+	private Label _hbPill = null!;
 	private HBoxContainer _boostGroup = null!;
 	private Label _boostLabel = null!;
 	private ColorRect[] _boostSegs = Array.Empty<ColorRect>();
 	private Label _tierLabel = null!;
+
+	// TEMP: FPS debug overlay
+	private Label _fpsLabel = null!;
+	private float _fpsAccum = 0f;
+	private float _fpsSmoothedMs = 16.6f;
 
 	private float _upShiftRpm   = 6500f;
 	private float _downShiftRpm = 3000f;
@@ -220,9 +227,14 @@ public partial class HUD : CanvasLayer
 		_absPill = MakeLabel("ABS", 10, ColGreen);
 		_tcsPill = MakeLabel("TCS", 10, ColGreen);
 		_diffPill = MakeLabel("DIFF", 10, ColCyan);
+		_lcPill = MakeLabel("LC", 10, ColMuted);
+		_lcPill.Visible = false; // shown only when drivetrain exposes launch control
+		_hbPill = MakeLabel("HB", 10, ColMuted);
 		status.AddChild(_absPill);
 		status.AddChild(_tcsPill);
 		status.AddChild(_diffPill);
+		status.AddChild(_lcPill);
+		status.AddChild(_hbPill);
 
 		var spacer = new Control();
 		spacer.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -243,6 +255,11 @@ public partial class HUD : CanvasLayer
 
 		_tierLabel = MakeLabel("T4", 10, ColMuted);
 		status.AddChild(_tierLabel);
+
+		// TEMP: FPS debug overlay
+		_fpsLabel = MakeLabel("FPS: --", 10, ColMuted);
+		_fpsLabel.HorizontalAlignment = HorizontalAlignment.Right;
+		root.AddChild(_fpsLabel);
 	}
 
 	private static Label MakeLabel(string text, int fontSize, Color color)
@@ -324,6 +341,8 @@ public partial class HUD : CanvasLayer
 
 	public override void _Process(double delta)
 	{
+		UpdateFpsDebug(delta); // TEMP
+
 		if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
 
 		float speedMs = _car.GetVelocity().Length();
@@ -423,6 +442,32 @@ public partial class HUD : CanvasLayer
 		else
 			_diffPill.AddThemeColorOverride("font_color", ColMuted);
 
+		// Launch control pill. Hidden when the drivetrain doesn't expose
+		// launch control (e.g. DrivetrainSimple). Colors:
+		//   gray  = disabled
+		//   cyan  = enabled, armed and waiting
+		//   green = actively holding RPM (launch in progress)
+		if (dtObj != null && dtObj.HasMethod("get_launch_control_enabled"))
+		{
+			bool lcEnabled = (bool)dtObj.Call("get_launch_control_enabled");
+			bool lcActive = dtObj.HasMethod("is_launch_control_active")
+				&& (bool)dtObj.Call("is_launch_control_active");
+			Color lcCol = !lcEnabled ? ColMuted
+						: lcActive  ? ColGreen
+						:             ColCyan;
+			_lcPill.AddThemeColorOverride("font_color", lcCol);
+			_lcPill.Visible = true;
+		}
+		else
+		{
+			_lcPill.Visible = false;
+		}
+
+		// Handbrake indicator — red when applied, muted when released.
+		bool hbOn = _car.HasMethod("get_handbrake_input")
+			&& (float)_car.Call("get_handbrake_input") > 0.1f;
+		_hbPill.AddThemeColorOverride("font_color", hbOn ? ColRed : ColMuted);
+
 		// Boost only when geared drivetrain
 		_boostGroup.Visible = _cachedHasGears;
 		if (_cachedHasGears)
@@ -445,6 +490,32 @@ public partial class HUD : CanvasLayer
 		}
 
 		_tierLabel.Text = $"T{_tier}";
+	}
+
+	// TEMP: FPS debug overlay — remove when done
+	private void UpdateFpsDebug(double delta)
+	{
+		if (_fpsLabel == null) return;
+		float dt = (float)delta;
+		if (dt <= 0f) return;
+
+		float frameMs = dt * 1000f;
+		_fpsSmoothedMs = Mathf.Lerp(_fpsSmoothedMs, frameMs, 0.1f);
+
+		_fpsAccum += dt;
+		if (_fpsAccum < 0.2f) return; // ~5 updates/sec
+		_fpsAccum = 0f;
+
+		double engineFps = Engine.GetFramesPerSecond();
+		float smoothFps = 1000f / Mathf.Max(_fpsSmoothedMs, 0.001f);
+
+		Color col = engineFps >= 45 ? new Color(0.25f, 0.92f, 0.45f)
+				  : engineFps >= 25 ? new Color(1.0f, 0.84f, 0.20f)
+				  : engineFps >= 15 ? new Color(1.0f, 0.55f, 0.15f)
+				  : new Color(1.0f, 0.26f, 0.26f);
+
+		_fpsLabel.AddThemeColorOverride("font_color", col);
+		_fpsLabel.Text = $"FPS: {engineFps:0} · {_fpsSmoothedMs:0.0} ms ({smoothFps:0})";
 	}
 
 	private void UpdateRpmBar(float rpm)

@@ -38,7 +38,7 @@ protected:
 	// 
 	virtual bool has_custom_drag() const { return false; }
 
-  	// --- Mass and geometry --
+   	// --- Mass and geometry ---
 	float m_mass = 800.0f;
 	float m_wheel_base = 2.6f;
 	float m_track_width = 1.6f;
@@ -46,6 +46,25 @@ protected:
 	float m_cg_to_rear = 1.3f;
 	float m_wheel_radius = 0.4f;
 	float m_wheel_inertia = 1.5f;
+
+	// Effective CG height above ground for pitch/roll moment from tire
+	// forces (T2a/T2b tiers). 0 = auto: use m_position.y (actual current
+	// CG height above ground; physically correct on this chassis).
+	// Positive value = fixed override in meters. Set to 1.4 for a bus,
+	// 2.0 for an exaggerated "matatu" tilt, 0.3 for a low sports car.
+	// T2c ignores this — it uses contact-point cross product directly.
+	float m_cg_height = 0.0f;
+
+	// Feel multipliers for tire-force-induced body motion. These scale
+	// ONLY the applied moment from tire contact forces (accel pitch,
+	// lateral roll), NOT the suspension's restoring moment. Result:
+	//   1.0 = physical (default)
+	//   2.0 = doubled pitch/roll response (matatu twerk)
+	//   0.5 = muted, heavy-vehicle feel
+	// T2a/T2b only. T2c uses real inertia tensor; tuning handled there
+	// by mass/inertia geometry.
+	float m_pitch_feel_multiplier = 1.0f;
+	float m_roll_feel_multiplier = 1.0f; 
 
 	float m_suspension_travel = 0.3f;
 
@@ -103,6 +122,16 @@ protected:
 	float m_brake_input = 0.0f;
 	float m_steer_input = 0.0f;
 
+	// Handbrake: strong rear-only brake. Used for launch staging (hold car
+	// still while engine revs) and drift initiation. Independent of the
+	// service brake so it can hold when service brake torque isn't enough
+	// for the launch torque (e.g. boosted RWD).
+	float m_handbrake_input = 0.0f;
+	// Total handbrake torque per rear axle (split across 2 wheels in 4-wheel
+	// tiers via *0.5f, applied whole to bicycle rear in T2a). 12000 Nm is
+	// enough to hold a boosted RWD launch (~4000 Nm per wheel drive torque).
+	float m_max_handbrake_torque = 12000.0f;
+
 	// --- Limits ---
 	// Wheel-side torque. What DrivetrainSimple returns directly, no gearbox.
     // 
@@ -114,7 +143,12 @@ protected:
 	bool m_abs_enabled = true;
 	bool m_tcs_enabled = true;
 	float m_abs_slip_threshold = 0.10f; // Slip ratio at which ABS kicks in
-	float m_tcs_slip_threshold = 0.10f; // Slip ratio at which TCS kicks in 
+	// Raised from 0.10 → 0.15. Peak grip for V2 tires is around 0.12-0.15,
+	// so threshold 0.10 was firing TCS before the tire reached peak —
+	// keeping slip permanently below optimal and forcing the hunt cycle
+	// to engage on every throttle application. 0.15 lets the tire reach
+	// peak grip, then TCS catches any excursion past it.
+	float m_tcs_slip_threshold = 0.15f; 
 
 	static void _bind_methods();
 
@@ -151,6 +185,7 @@ public:
 	// Returns 0 if no drivetrain is installed (defensive, shouldn't happen).
 	float get_engine_rpm() const;
     float get_engine_load() const;
+    float get_engine_torque() const;
     float get_turbo_pressure() const;
     int   get_engine_state() const;
 
@@ -162,6 +197,19 @@ public:
 	float get_brake() const;
 	void set_steer(float p_val);
 	float get_steer() const;
+
+	
+
+	// --- Brake torque readback (computed from inputs, for HUD/debug) ---
+	float get_brake_torque_total() const { return m_brake_input * m_max_brake_torque; }
+	float get_brake_torque_front() const { return m_brake_input * m_max_brake_torque * m_brake_bias; }
+	float get_brake_torque_rear()  const { return m_brake_input * m_max_brake_torque * (1.0f - m_brake_bias); }
+
+	void set_handbrake_input(float p_val);
+	float get_handbrake_input() const;
+
+	void set_max_handbrake_torque(float p_val);
+	float get_max_handbrake_torque() const;
 
 	float get_wheel_slip_ratio(int p_index) const;
 	float get_wheel_slip_angle(int p_index) const;
@@ -177,6 +225,12 @@ public:
 	void set_max_engine_torque(float p_val);
 	float get_max_engine_torque() const;
 
+	void set_max_brake_torque(float p_val);
+	float get_max_brake_torque() const;
+
+	void set_max_steer_angle(float p_val);
+	float get_max_steer_angle() const;
+
 	void set_cg_to_front(float p_cg);
 	float get_cg_to_front() const;
 
@@ -191,6 +245,20 @@ public:
 
 	void set_base_friction(float p_friction);
 	float get_base_friction() const;
+
+	// CG height override for pitch/roll moment (T2a/T2b tiers).
+	// 0 = use actual m_position.y. Positive = fixed override.
+	// Range: 0 .. 3.0 m (covers race car .. semi truck .. exaggerated).
+	void set_cg_height(float p_val);
+	float get_cg_height() const;
+
+	// Pitch/roll feel multipliers (T2a/T2b tiers).
+	// Scales ONLY applied tire-force moment; restoring suspension moment
+	// unchanged. 1.0 = physical, >1 = exaggerated, <1 = muted.
+	void set_pitch_feel_multiplier(float p_val);
+	float get_pitch_feel_multiplier() const;
+	void set_roll_feel_multiplier(float p_val);
+	float get_roll_feel_multiplier() const;
 
 	void set_abs_enabled(bool p_enabled) { m_abs_enabled = p_enabled; }
 	bool get_abs_enabled() const { return m_abs_enabled; }

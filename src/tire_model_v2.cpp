@@ -108,7 +108,11 @@ float TireModelV2::compute_force_x(float p_slip_ratio, float p_vertical_load, fl
 	const float ax = std::fabs(x);
 	float falloff = 1.0f;
 	if (ax > 0.2f) {
-		falloff = 1.0f / (1.0f + 0.4f * (ax - 0.2f));
+		// Was 0.4. At slip 3.0 force was 47% of peak — insufficient
+		// to balance drive torque, so wheels spun to max and stayed
+		// there. 0.2 keeps force at 64% of peak, which gives the tire
+		// enough bite to stop wheelspin once TCS cuts torque.
+		falloff = 1.0f / (1.0f + 0.2f * (ax - 0.2f));
 	}
 	return raw * falloff;
 }
@@ -134,7 +138,10 @@ float TireModelV2::compute_force_y(float p_slip_angle, float p_vertical_load, fl
 	const float ax = std::fabs(x);
 	float falloff = 1.0f;
 	if (ax > 0.15f) {
-		falloff = 1.0f / (1.0f + 0.6f * (ax - 0.15f));
+		// Was 0.6. At slip angle 1.0 rad lateral force was 66% of
+		// peak. 0.3 keeps 80% — noticeably better cornering grip
+		// at the limit without making the tire feel artificial.
+		falloff = 1.0f / (1.0f + 0.3f * (ax - 0.15f));
 	}
 	return raw * falloff;
 }

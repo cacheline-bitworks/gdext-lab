@@ -1,0 +1,5 @@
+[gd_scene load_steps=2 format=3 uid="uid://dd8vsltjratbk"]
+
+[ext_resource type="PackedScene" uid="uid://dbrmvvmdhwh04" path="res://assets/redoneGTA.glb" id="1_ucq5t"]
+
+[node name="redoneGTA" instance=ExtResource("1_ucq5t")]

@@ -19,7 +19,7 @@ using namespace godot;
 // CornerConfigT2c - per-corner suspension parameters
 // 
 struct CornerConfigT2c {
-	float spring_rate = 50000.0f;
+	float spring_rate = 55000.0f;
 	float damper_bump = 5000.0f;
 	float damper_rebound = 15000.0f;
 };
