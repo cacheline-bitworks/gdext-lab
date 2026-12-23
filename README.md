@@ -54,6 +54,7 @@ wrong the first time.
 ### Documentation
 
 - [`docs/gotchas.md`](docs/gotchas.md) — every debugging trap hit while building this
+- [`docs/myths-and-facts.md`](docs/myths-and-facts.md) — common GDExtension misconceptions, with code witnesses
 - [`docs/patterns/01-frequency-lod.md`](docs/patterns/01-frequency-lod.md) — scheduler priority model
 - [`docs/patterns/02-tire-physics.md`](docs/patterns/02-tire-physics.md) — tire physics background
 - [`docs/patterns/03-wheel-interface.md`](docs/patterns/03-wheel-interface.md) — drivetrain/tire boundary
