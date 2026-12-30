@@ -257,4 +257,8 @@ sessions it took to figure out.
   <span style="font-size: 12px; color: #666;">Godot community.</span>
 </p>
 
+<p align="center">
+  <a href="https://t.me/Cachelinebitworks">Telegram</a>
+</p>
+
 <br>
