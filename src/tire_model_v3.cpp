@@ -25,6 +25,10 @@ void TireModelV3::_bind_methods() {
 }
 
 void TireModelV3::set_relaxation_length(float p_val) {
+	if (!std::isfinite(p_val)) return;
+	// NaN < 0.01 is false → NaN lands in the field → every
+	// relax_toward call divides by NaN → m_relaxed_slip_* become NaN
+	// permanently (first-order lag can't recover from NaN).
 	m_relaxation_length = p_val < 0.01f ? 0.01f : p_val;
 }
 
@@ -76,11 +80,10 @@ static float relax_toward(float current, float target, float p_speed,
 //   - Below the snap threshold we prefer V2-equivalent instant response.
 //
 
-// Revert path: change 2.0f back to 0.5f to restore the previous low-speed
-// tire response. Test drift entry from ~5-10 km/h — if the car feels too
-// snappy (as if the tire is instantly at full grip during a low-speed
-// transition), revert to 0.5. If it feels mushy or "laggy" at low speed,
-// 2.0 is correct.
+// LOW_SPEED_SNAP tuning: 2.0 gives crisp low-speed response. 0.5
+// restores V2-like instant slip, but drift entry at 5-10 km/h then
+// feels snappy — full grip before the carcass has time to deform.
+// If low-speed drift entry feels "instant", drop to 0.5.
 constexpr float LOW_SPEED_SNAP = 2.0f;
 	if (p_speed < LOW_SPEED_SNAP) {
 		return target;

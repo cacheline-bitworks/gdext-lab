@@ -142,6 +142,22 @@ public:
 		return (p_index == 0) ? (m_steer_input * m_max_steer_angle) : 0.0f;
 	}
 
+	// Suspension tuning. Same shape as T2b — without these T2a silently
+	// ignores its SuspensionPreset (VehicleAssembler's HasMethod check
+	// skips the call). A T2a car with a preset would feel like the
+	// hardcoded 60kN / 70kN springs. Which is fine for now (only Corvette
+	// runs T2a in spirit, and its springs happen to be near those values)
+	// but it's a "silently broken" class of bug — exactly the sort we've
+	// already spent too much of this project chasing.
+	void set_suspension_front(float p_spring_rate, float p_damper_bump, float p_damper_rebound);
+	void set_suspension_rear(float p_spring_rate, float p_damper_bump, float p_damper_rebound);
+	float get_spring_rate_front()    const { return m_suspension.spring_rate_front; }
+	float get_spring_rate_rear()     const { return m_suspension.spring_rate_rear; }
+	float get_damper_bump_front()    const { return m_suspension.damper_bump_front; }
+	float get_damper_rebound_front() const { return m_suspension.damper_rebound_front; }
+	float get_damper_bump_rear()     const { return m_suspension.damper_bump_rear; }
+	float get_damper_rebound_rear()  const { return m_suspension.damper_rebound_rear; }
+
 	// Debug Accessors
 	int get_dbg_ray_count() const { return 2; }
 	Vector3 get_dbg_ray_start(int p_index) const { return (p_index >= 0 && p_index < 2) ? m_dbg_ray_start[p_index] : Vector3(); }

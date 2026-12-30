@@ -41,8 +41,27 @@ public partial class CameraDirector : Node
 
 	public bool HasCameras()
 	{
-		if (_cameras.Count == 0) CollectCameras();
-		return _cameras.Count > 0;
+		// Re-collect if the cache is empty OR any entry was freed (level
+		// unload, scene swap). Without the validity check, a freed-camera
+		// cache keeps the count > 0 — CameraFollow cedes Trackside control
+		// to Director, Director skips all freed entries, blank camera.
+		if (_cameras.Count == 0)
+		{
+			CollectCameras();
+		}
+		else
+		{
+			bool anyInvalid = false;
+			foreach (var c in _cameras)
+			{
+				if (c == null || !GodotObject.IsInstanceValid(c)) { anyInvalid = true; break; }
+			}
+			if (anyInvalid) CollectCameras();
+		}
+
+		foreach (var c in _cameras)
+			if (c != null && GodotObject.IsInstanceValid(c)) return true;
+		return false;
 	}
 
 	public void SetTarget(VehicleBody? car, CarVisual? rig)
@@ -109,7 +128,12 @@ public partial class CameraDirector : Node
 
 		if (best != null && best != _current && (_holdTimer <= 0f || _current == null))
 		{
-			_current?.OnDeactivated();
+			// ?.OnDeactivated() would throw ObjectDisposedException on a
+			// freed-but-referenced Godot Node — `?.` only guards null, not
+			// validity. Use the same IsInstanceValid pattern as everywhere
+			// else in this file.
+			if (_current != null && GodotObject.IsInstanceValid(_current))
+				_current.OnDeactivated();
 			_current = best;
 			_current.OnActivated(carPos);
 			_holdTimer = MinHoldTime;

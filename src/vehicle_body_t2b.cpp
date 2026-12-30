@@ -26,20 +26,15 @@ static void get_corner_position(int idx, float cg_front, float cg_rear,
 }
 
 VehicleBodyT2b::VehicleBodyT2b() {
-	// 1. Instantiate and setup the Chassis Collider (Use Simple Mode for AI)
+	// Chassis box. -0.27 offset makes the bottom sit at CG − 0.39 —
+	// level with the wheel bottom at max compression, so the box catches
+	// belly landings at the right height instead of letting wheels sink
+	// underground. No belly-plate shape; deep penetrations get stiff
+	// resolve from chassis_collider.cpp's depth threshold.
 	m_chassis_collider.instantiate();
 	Vector3 half_extents((m_wheel_base * 0.3f), 0.12f, (m_track_width * 0.35f));
-	// Shift box down so box bottom = -0.39 (max-compression wheel bottom),
-	// not -0.17 (22 cm too high). Box now catches belly landings at the
-	// correct height instead of letting wheels sink 22 cm underground.
-	// -0.27 = -(max_comp_wheel_bottom) + box_half_y = 0.39 - 0.12.
 	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.27f, 0.0f);
 	m_chassis_collider->setup_simple(half_extents, box_offset);
-
-	// Belly plate disabled. Box bottom is at -0.39 (max-compression wheel
-	// bottom), so the box now handles belly landings. Deep penetrations
-	// (> 5 cm) get stiff resolve via the depth threshold in
-	// chassis_collider.cpp — no separate belly shape needed.
 
 	// 2. Default tires: V2 at all four corners.
 	for (int i = 0; i < 4; i++) {
@@ -49,15 +44,20 @@ VehicleBodyT2b::VehicleBodyT2b() {
 	}
 
 	// 3. Raycast probes
-	// Mask 1|2: track surface (layer 1) + ramps (layer 2), matching T2c.
-	// 0xFFFFFFFF was hitting invisible colliders on other layers (triggers,
-	// hidden ramp shafts) → phantom ray hits → abrupt stops on straight.
+	// Mask 1|2 = track surface + ramps, same as T2c. All-ones mask picks
+	// up invisible colliders on other layers (triggers, ramp shafts) —
+	// phantom hits that cause abrupt stops on a straight.
 	for (int i = 0; i < 4; i++) {
 		m_ray_queries[i].instantiate();
 		m_ray_queries[i]->set_collision_mask(1 | 2);
 		m_ray_queries[i]->set_collide_with_bodies(true);
 		m_ray_queries[i]->set_collide_with_areas(false);
 	}
+
+	// Initialize CG height so the car starts at equilibrium, not underground.
+	// Matches T2c: wheel_radius + travel - mount.y puts the wheel bottom
+	// on the ground at zero compression.
+	m_position.y = m_wheel_radius + m_suspension_travel - m_suspension_mounts[0].y;
 }
 
 void VehicleBodyT2b::_bind_methods() {
@@ -79,6 +79,17 @@ void VehicleBodyT2b::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_corner_count"), &VehicleBodyT2b::get_corner_count);
 	ClassDB::bind_method(D_METHOD("set_corner_tire", "index", "tire"), &VehicleBodyT2b::set_corner_tire);
 	ClassDB::bind_method(D_METHOD("get_corner_tire", "index"), &VehicleBodyT2b::get_corner_tire);
+
+	ClassDB::bind_method(D_METHOD("set_suspension_front", "spring_rate", "damper_bump", "damper_rebound"),
+	&VehicleBodyT2b::set_suspension_front);
+	ClassDB::bind_method(D_METHOD("set_suspension_rear", "spring_rate", "damper_bump", "damper_rebound"),
+	&VehicleBodyT2b::set_suspension_rear);
+	ClassDB::bind_method(D_METHOD("get_spring_rate_front"), &VehicleBodyT2b::get_spring_rate_front);
+	ClassDB::bind_method(D_METHOD("get_spring_rate_rear"), &VehicleBodyT2b::get_spring_rate_rear);
+	ClassDB::bind_method(D_METHOD("get_damper_bump_front"), &VehicleBodyT2b::get_damper_bump_front);
+	ClassDB::bind_method(D_METHOD("get_damper_rebound_front"), &VehicleBodyT2b::get_damper_rebound_front);
+	ClassDB::bind_method(D_METHOD("get_damper_bump_rear"), &VehicleBodyT2b::get_damper_bump_rear);
+	ClassDB::bind_method(D_METHOD("get_damper_rebound_rear"), &VehicleBodyT2b::get_damper_rebound_rear);
 	
 	ClassDB::bind_method(D_METHOD("set_chassis_box_extents", "extents"), &VehicleBodyT2b::set_chassis_box_extents);
 	ClassDB::bind_method(D_METHOD("get_chassis_box_extents"), &VehicleBodyT2b::get_chassis_box_extents);
@@ -103,6 +114,26 @@ float VehicleBodyT2b::get_pitch_rate() const { return m_pitch_rate; }
 float VehicleBodyT2b::get_roll() const { return m_roll; }
 float VehicleBodyT2b::get_roll_rate() const { return m_roll_rate; }
 
+void VehicleBodyT2b::set_suspension_front(float p_sr, float p_db, float p_dr) {
+	if (std::isnan(p_sr) || std::isnan(p_db) || std::isnan(p_dr)) return;
+	m_front_left.spring_rate     = std::max(1.0f, p_sr);
+	m_front_right.spring_rate    = std::max(1.0f, p_sr);
+	m_front_left.damper_bump     = std::max(0.0f, p_db);
+	m_front_right.damper_bump    = std::max(0.0f, p_db);
+	m_front_left.damper_rebound  = std::max(0.0f, p_dr);
+	m_front_right.damper_rebound = std::max(0.0f, p_dr);
+}
+
+void VehicleBodyT2b::set_suspension_rear(float p_sr, float p_db, float p_dr) {
+	if (std::isnan(p_sr) || std::isnan(p_db) || std::isnan(p_dr)) return;
+	m_rear_left.spring_rate     = std::max(1.0f, p_sr);
+	m_rear_right.spring_rate    = std::max(1.0f, p_sr);
+	m_rear_left.damper_bump     = std::max(0.0f, p_db);
+	m_rear_right.damper_bump    = std::max(0.0f, p_db);
+	m_rear_left.damper_rebound  = std::max(0.0f, p_dr);
+	m_rear_right.damper_rebound = std::max(0.0f, p_dr);
+}
+
 void VehicleBodyT2b::reset() {
 	VehicleBody::reset();
 	m_yaw = 0.0f;
@@ -113,6 +144,8 @@ void VehicleBodyT2b::reset() {
 	m_pitch_rate = 0.0f;
 	m_roll = 0.0f;
 	m_roll_rate = 0.0f;
+	// Match constructor's launch height — see T2c for full rationale.
+	m_position.y = m_wheel_radius + m_suspension_travel - m_suspension_mounts[0].y;
 
 	for (int i = 0; i < 4; i++) {
 		m_contact_normal[i] = Vector3(0, 1, 0);
@@ -126,9 +159,16 @@ void VehicleBodyT2b::reset() {
 		// was unstable — see the matching removal in step().
 		m_comp_state[i] = 0.0f;
 		m_airborne[i] = true;
+		m_miss_ticks[i] = 0;
+		m_wheel_outputs[i] = WheelOutput();
 	}
 		for (int i = 0; i < 4; i++) {
 		m_tcs_blend[i] = 1.0f;
+		m_abs_blend[i] = 1.0f;
+		m_prev_spring_force[i] = 0.0f;
+		m_prev_damper_force[i] = 0.0f;
+		m_wc_hit[i] = false;
+		m_wc_pos[i] = Vector3();
 	}
 	m_velocity.y = 0.0f;
 	m_idle_blend = 0.0f;
@@ -136,16 +176,20 @@ void VehicleBodyT2b::reset() {
 
 float VehicleBodyT2b::get_corner_compression(int p_index) const {
 	if (p_index < 0 || p_index > 3) return 0.0f;
-	return m_comp_state[p_index]; // Return the actual raycast compression!
+	return m_comp_state[p_index]; // Raycast compression, raw.
 }
 
 float VehicleBodyT2b::get_corner_load(int p_index) const {
 	if (p_index < 0 || p_index > 3) return 0.0f;
-	return m_corner_loads[p_index]; // Return the actual calculated load
+	return m_corner_loads[p_index]; // Total suspension load for this corner.
 }
 void VehicleBodyT2b::step(double p_delta) {
+	_record_tick();
 	const float dt = (float)p_delta;
 	if (dt <= 0.0f) return;
+
+	// Refresh derived inertias every step (cheap; immune to setter order).
+	update_derived_inertias();
 
 	// -- Build temporary quaternion/angular velocity for collision ---
 	// T2b uses scalar Euler angles. The collider needs a Quaternion and Vector3.
@@ -160,21 +204,25 @@ void VehicleBodyT2b::step(double p_delta) {
 	// --- Chassis Collision Query --
 	m_chassis_collider->query_world(m_space_rid, m_chassis_rid, m_position, car_quat, m_velocity, dt, m_frame_contacts);
 
+	// Validate tires before the drivetrain. Invalid tires used to abort
+	// step() after the drivetrain ran — the drivetrain's RPM state
+	// advanced, but no wheel ever moved to reflect it. Next tick saw
+	// the same RPMs in → RPM hunting.
 	for (int i = 0; i < 4; i++) {
 		if (!m_tires[i].is_valid()) return;
 	}
-     	// --- Drivetrain Step --
-	// T2a feeds duplicated axle RPMs (front, front, rear, rear) and the
-	// engine RPM is stable. T2b was feeding per-wheel RPMs, and when TCS
-	// cuts torque to one wheel but not the other, the drivetrain saw
-	// inconsistent inputs → engine RPM hunting. Average per axle so the
-	// drivetrain sees the same format T2a does.
+	// --- Drivetrain step ---
+	// Per-axle averaged RPM, duplicated to 4 slots — same input shape
+	// as T2a. Feeding per-wheel RPMs makes the drivetrain see different
+	// left/right speeds when TCS cuts one side → RPM hunting.
 	const float front_rpm = (m_omega[0] + m_omega[1]) * 0.5f * RPM_PER_RAD_S;
 	const float rear_rpm  = (m_omega[2] + m_omega[3]) * 0.5f * RPM_PER_RAD_S;
 	std::array<float, 4> wheel_rpms = { front_rpm, front_rpm, rear_rpm, rear_rpm };
 	const DrivetrainResult dr = m_drivetrain->step(wheel_rpms, m_throttle, dt);
 	// --- 1. World velocity -> body frame --
-	// Matches Godot's quaternion convention (T2c).
+	// Yaw-only rotation. T2b carries pitch/roll as scalars, not a
+	// quaternion — this matches T2c's quaternion path only when
+	// pitch and roll are zero.
 	const float cy_b = std::cos(m_yaw);
 	const float sy_b = std::sin(m_yaw);
 	const float vx_body = cy_b * m_velocity.x - sy_b * m_velocity.z;
@@ -216,22 +264,20 @@ void VehicleBodyT2b::step(double p_delta) {
 	// phantom contact-patch velocities via omega × r. The tire model then
 	// computes nonzero slip at what should be a stationary car, producing
 	// force that re-excites the oscillation — a self-sustaining idle buzz.
-	// Rest regime breaks the loop. Matches T2c's logic so both tiers
-	// feel consistent.
+	// Rest regime breaks the loop.
 	const float h_speed = std::sqrt(m_velocity.x * m_velocity.x + m_velocity.z * m_velocity.z);
 	const bool coasting = (m_throttle < 0.01f && (m_brake_input < 0.01f || h_speed < 0.1f));
 	const float rest_blend = coasting ? Math::clamp(h_speed / 1.4f, 0.0f, 1.0f) : 1.0f;
 
-	// Idle fade: when stopped with no input, blend suspension toward
-	// static equilibrium and damp dynamic motion. This removes phantom
-	// suspension forces from ray noise / limit cycles at idle without
-	// affecting driving (blend drops to 0 as soon as throttle/speed rises).
-	// Idle condition is only true when truly parked. 0.1 m/s threshold
-	// (was 0.6) — at 0.5 m/s the blend was still active and damping
-	// velocity while the wheels spun. Hard cut to 0 when leaving idle:
-	// otherwise the velocity damping and compression lerp fight
-	// acceleration for ~1 second after pressing throttle. That's the
-	// shaking and the massive wheelspin.
+	// Idle fade: when fully parked, blend suspension toward static
+	// equilibrium and damp dynamic motion. Kills phantom suspension
+	// forces from ray noise / limit cycles at rest.
+	//
+	// 0.1 m/s threshold (not 0.6) — at 0.5 m/s the blend was still
+	// active and damping velocity while the wheels spun.
+	//
+	// Hard cut to 0 when leaving idle — otherwise velocity damping
+	// fights acceleration for ~1s after throttle. That's the shake.
 	const bool idle_cond = (m_throttle < 0.01f && m_brake_input < 0.01f
 		&& h_speed < 0.1f && std::fabs(m_velocity.y) < 0.5f);
 	const float idle_target = idle_cond ? 1.0f : 0.0f;
@@ -246,16 +292,23 @@ void VehicleBodyT2b::step(double p_delta) {
 		1.0f - std::exp(-idle_rate * dt));
 
 	
-    // --- 5. Per-corner suspension (Pure Raycast) --
-	float compression[4];
-	float corner_vel[4];
-	float spring_force[4];
-	float damper_force[4];
-	float corner_load[4];
-	
-	// Store contact points for the tire loop
-	bool wc_hit[4] = {false, false, false, false};
-	Vector3 wc_pos[4];
+	// --- 5. Per-corner suspension (Pure Raycast) --
+	// Locals init from persistent members so a bridge tick (ray miss)
+	// preserves last-valid state instead of reading uninitialized
+	// stack memory. That UB is the source of three historical bugs:
+	// garbage force → pitch/roll jitter, garbage vertical load → false
+	// TCS (~0.3 s torque cut), garbage vertical load → false ABS
+	// (instant 90% brake cut).
+	float compression[4] = { m_comp_state[0], m_comp_state[1], m_comp_state[2], m_comp_state[3] };
+		float corner_vel[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		float spring_force[4] = { m_prev_spring_force[0], m_prev_spring_force[1], m_prev_spring_force[2], m_prev_spring_force[3] };
+		float damper_force[4] = { m_prev_damper_force[0], m_prev_damper_force[1], m_prev_damper_force[2], m_prev_damper_force[3] };
+		float corner_load[4] = { m_corner_loads[0], m_corner_loads[1], m_corner_loads[2], m_corner_loads[3] };
+
+		// Store contact points for the tire loop. Initialized from members
+		// so bridge ticks preserve the last valid hit position.
+		bool wc_hit[4] = { m_wc_hit[0], m_wc_hit[1], m_wc_hit[2], m_wc_hit[3] };
+		Vector3 wc_pos[4] = { m_wc_pos[0], m_wc_pos[1], m_wc_pos[2], m_wc_pos[3] };
 
 			for (int i = 0; i < 4; i++) {
 		// THE H-ARCHITECTURE MOUNT
@@ -298,12 +351,11 @@ void VehicleBodyT2b::step(double p_delta) {
 						if (result.size() > 0) {
 				const Vector3 hp = result["position"];
 				const Vector3 hn_raw = ((Vector3)result["normal"]).normalized();
-				// Accept hits down to ~72° from vertical. The old 55°
-				// threshold (0.5736) discarded hits on steep triangle
-				// normals in the Suzuka scan mesh → ray "missed" →
-				// compression 0 → wheel dropped → landing cap fired
-				// next tick → 30 Hz contact/no-contact alternation at
-				// the corner sitting over the seam (FL at idle).
+				// Accept hits down to ~72° from vertical. Steeper than
+				// that gets replaced by the smoothed normal below —
+				// rejecting outright fired a contact/no-contact
+				// alternation (30 Hz) at corners sitting over a
+				// triangle seam.
 				Vector3 hn = hn_raw;
 				if (hn.y < 0.3f) {
 					// Steeper than 72° — kerb face or scan artifact.
@@ -323,17 +375,34 @@ void VehicleBodyT2b::step(double p_delta) {
 		m_dbg_ray_start[i] = cast_origin;
 		m_dbg_ray_end[i] = hit ? hit_pos : ray_end;
 		m_dbg_ray_found[i] = hit;
+		m_dbg_ray_hit[i] = hit_pos;
+		m_dbg_ray_normal[i] = hit_normal;
 
 		wc_hit[i] = hit;
-		wc_pos[i] = hit_pos;
+		// Only update wc_pos on a hit. On miss, it keeps the last
+		// valid contact point from m_wc_pos — needed because the
+		// bridge persists wc_hit across the miss, so wc_pos must
+		// stay consistent with it.
+		if (hit) {
+			wc_pos[i] = hit_pos;
+			m_wc_pos[i] = hit_pos;
+		}
+		m_wc_hit[i] = wc_hit[i];
 
 				if (hit) {
-			// Use PREVIOUS tick's smoothed normal for compression.
-			// Raw normal jitters 1-2° per triangle edge; if compression
-			// uses raw and force uses smoothed, compression jumps at
-			// every edge → spring force jumps → vertical jitter. Using
-			// the smoothed normal here keeps both consistent. The one-
-			// tick lag is negligible at 60 Hz (16 ms).
+			// Slerp the smoothed normal FIRST so compression and force
+			// direction use the same normal this tick. Previously
+			// compression used the pre-slerp normal while force used
+			// post-slerp — a one-tick mismatch that caused transient
+			// force spikes at ramp lips.
+			{
+				const float ang = m_smoothed_normal[i].angle_to(hit_normal);
+				if (ang > 1e-5f) {
+					const float alpha = 1.0f - std::exp(-20.0f * dt);
+					m_smoothed_normal[i] = m_smoothed_normal[i].slerp(hit_normal, alpha).normalized();
+				}
+			}
+
 			const float perp_dist = vertical_dist * m_smoothed_normal[i].y;
 			raw_comp = (m_wheel_radius + m_suspension_travel) - perp_dist;
 
@@ -348,33 +417,12 @@ void VehicleBodyT2b::step(double p_delta) {
 			const bool touching = (compression[i] > 0.0f);
 
 			if (touching) {
-				// Low-pass filter the contact normal with an exponential
-				// blend (20 Hz cutoff). Replaces the old "snap if ang <=
-				// 4°/tick, slerp otherwise" logic, which snapped ALL small
-				// changes to the raw hit normal. On a triangle-mesh terrain
-				// the ray pings between adjacent triangles as the car moves
-				// — normals differ by 0.5-2° — so the old logic had NO
-				// smoothing for jitter; only large ramp-lip jumps (30°+)
-				// got slerped. Result: force direction jittered at 30 Hz,
-				// torque jittered with it, and the car visibly shook even
-				// at idle on "flat" terrain.
-				//
-				// Pure exponential filter:
-				//   alpha = 1 - exp(-cutoff * dt)
-				// At 60 Hz and 20 Hz cutoff, alpha = 0.283. So each frame
-				// the normal moves 28% toward the target — small jitter
-				// is damped to 28% (3.5× reduction), large ramp jumps
-				// catch up in ~5 frames (83 ms).
-				//
-				// 20 Hz is a middle ground: enough filtering to remove
-				// mesh jitter, fast enough that ramp lips don't feel
-				// sluggish. Raise to 30 if ramp response feels laggy,
-				// drop to 15 if any shake remains.
-				const float ang = m_smoothed_normal[i].angle_to(hit_normal);
-				if (ang > 1e-5f) {
-					const float alpha = 1.0f - std::exp(-20.0f * dt);
-					m_smoothed_normal[i] = m_smoothed_normal[i].slerp(hit_normal, alpha).normalized();
-				}
+				// Contact normal for this tick is the slerped value
+				// (updated above). Filter cutoff is 20 Hz — at 60 Hz
+				// tick that's α ≈ 0.28, so jitter is cut to 28% per
+				// frame while a 30° ramp-lip change converges in
+				// ~5 frames. Raise to 30 if ramp response feels
+				// sluggish; drop to 15 if idle shake returns.
 				m_contact_normal[i] = m_smoothed_normal[i];
 
 				const float k_scaled = configs[i]->spring_rate * spring_scale;
@@ -383,12 +431,10 @@ void VehicleBodyT2b::step(double p_delta) {
 				const Vector3 r = car_basis.xform(local_mount);
 				const Vector3 corner_vel_world = m_velocity + omega_world_pre.cross(r);
 
-				// Compression velocity along the surface normal. Was
-				// `-corner_vel_world.y` (world-down), which was wrong on
-				// slopes by the cos factor — a 20° slope damper was 6%
-				// over-strong. Dotting with the smoothed normal matches
-				// the perpendicular axis compression is measured along.
-				// On flat ground this equals -V_y as before.
+				// Compression velocity along the surface normal. Dot
+				// with the smoothed normal — matches the axis
+				// compression is measured along, and is correct on
+				// slopes. On flat ground equals -V_y.
 				corner_vel[i] = -corner_vel_world.dot(m_smoothed_normal[i]);
 
 				// Idle fade: blend compression toward static equilibrium
@@ -408,20 +454,12 @@ void VehicleBodyT2b::step(double p_delta) {
 
 				spring_force[i] = k_scaled * compression[i];
 
-				// Progressive bump stop. Without it, at comp=0.300 (max),
-				// spring is 6562 N but a fast rebound damper can be -5665 N,
-				// netting only 897 N — less than static 1226, car keeps
-				// sinking. Bump stop adds force nonlinearly as comp enters
-				// the last 20% of travel, same pattern T2c uses.
-				// Progressive bump stop. Was 15.0 — at comp=0.30 (full
-				// compression) it added 3937 N on top of the 6562 N
-				// spring. Combined with the slew limit (204 N/tick),
-				// it took 19 ticks for the bump stop to fully apply;
-				// during that window the car kept compressing and
-				// building momentum, then the force caught up and
-				// launched it. 5.0 → 1312 N added (total 7874 N
-				// instead of 10500) which caps at ~6.4× static —
-				// stronger than the spring but not explosive.
+				// Progressive bump stop in the last 20% of travel. At
+				// max compression, adds ~1312 N on top of the spring
+				// (caps the corner at ~6.4× static). Steeper curves
+				// launch the car when the slew-limited force catches
+				// up — 5.0 is the sweet spot between "no bottom-out"
+				// and "no rocket".
 				const float bs_start = m_suspension_travel * 0.8f;
 				if (compression[i] > bs_start) {
 					const float over = compression[i] - bs_start;
@@ -436,35 +474,25 @@ void VehicleBodyT2b::step(double p_delta) {
 
 				damper_force[i] = max_damper_force * std::tanh((c_coef * corner_vel[i]) / max_damper_force);
 
-				// Clamp rebound so net force never goes negative. A wheel
-				// cannot pull the chassis down (normal force on ground
-				// must be >= 0). Without this, rebound overpowered spring
-				// (F_total = spring + damper < 0), the `if (F <= 0) continue`
-				// downstream skipped the wheel entirely — 0 force, 0 grip.
-				// Debug showed right side at F=-2594 while left at F=5074:
-				// car was pushed up by half its wheels only → "stuck in
-				// ground" / "struggles to put power down".
+				// Clamp rebound so net force never goes negative — a
+				// wheel can't pull the chassis down. Without this,
+				// rebound alone can outweigh the spring (net < 0), and
+				// the `if (F <= 0) continue` downstream skips the wheel
+				// entirely. That's the "half the wheels push, half do
+				// nothing" stuck-in-ground feel.
 				if (damper_force[i] < -spring_force[i]) {
 					damper_force[i] = -spring_force[i];
 				}
 
-				// Slew limit: cap upward force rise only, allow instant
-				// drop toward 0. The previous symmetric clamp floored
-				// force at `prev - slew_down`, which was often still
-				// positive when prev was high — injected phantom upward
-				// force every rebound tick and sustained the bunny hop.
-				// New logic: clamp(raw_total, 0, prev + slew_up).
-				// Downward change is unbounded so spring release on
-				// rebound is instant; upward spikes are still filtered.
-				// Slew limit: cap upward force rise only, allow instant
-				// drop toward 0. Was 10× static per second = 204 N/tick
-				// at 60 Hz. Force from static to bump-stop peak (10500)
-				// took 19 ticks = 0.32s — huge lag, car sagged then
-				// popped. 30× = 613 N/tick → 3937 N in 6.4 ticks (0.11 s).
-				// With compression now using smoothed normal, phantom
-				// forces are gone, so this is purely a safety net — it
-				// only fires on catastrophic force spikes (box clipping,
-				// normal flips on triangle edges), not real bumps.
+				// Slew limit — upward only. Drop toward 0 is instant (so
+				// spring release on rebound is clean); rises are capped
+				// at 30× static per second (~613 N/tick at 60 Hz).
+				// Symmetric clamping was worse: when prev was high,
+				// `prev - slew_down` still floored the force at a
+				// positive number and injected phantom upward force on
+				// every rebound tick. This is a safety net — it should
+				// only fire on catastrophic spikes (box clipping,
+				// normal flips on triangle edges), not on real bumps.
 				const float raw_total = spring_force[i] + damper_force[i];
 				const float slew_up = 30.0f * static_load * dt;
 				const float clamped_total = Math::clamp(raw_total, 0.0f,
@@ -484,16 +512,20 @@ void VehicleBodyT2b::step(double p_delta) {
 				}
 
 				corner_load[i] = std::max(0.0f, clamped_total);
-			} else {
-				// Ray hit a surface but wheel is above it — not contact.
-				corner_vel[i] = 0.0f;
-				spring_force[i] = 0.0f;
-				damper_force[i] = 0.0f;
-				corner_load[i] = 0.0f;
-				m_contact_normal[i] = Vector3(0, 1, 0); // Or 0,0,0 if airborne
-				m_prev_susp_force[i] = 0.0f;
-			}
-		} else {
+					} else {
+			// Ray hit a surface but wheel is above it — not contact.
+			corner_vel[i] = 0.0f;
+			spring_force[i] = 0.0f;
+			damper_force[i] = 0.0f;
+			corner_load[i] = 0.0f;
+			// Preserve both normals — they hold the last valid surface
+			// orientation. Resetting to body-up makes the next contact
+			// apply force along body-up for ~5 ticks while the 20 Hz
+			// filter converges — visible jitter on undulating terrain.
+			// Only reset once truly airborne for > 2 ticks.
+			m_prev_susp_force[i] = 0.0f;
+		   }
+		   } else {
 			// Ray missed entirely — definitely airborne.
 			// Single-tick ray dropout (triangle seam, kerb edge) should not
 			// instantly zero the corner. Hold the previous compression and
@@ -528,14 +560,12 @@ void VehicleBodyT2b::step(double p_delta) {
 		const bool touching = wc_hit[i] && compression[i] > 0.0f;
 
 		if (touching && m_airborne[i]) {
-			const Vector3 r = car_basis.xform(
-				Vector3(x_pos[i], m_suspension_mounts[i].y, z_pos[i])
-			);
+			const Vector3 r = wc_pos[i] - m_position;
 			const Vector3 cv = m_velocity + omega_world_pre.cross(r);
-			const float v_close = -cv.y; // positive = moving into ground
+			const float v_close = -cv.dot(m_contact_normal[i]); // + = moving into surface
 
 			if (v_close > 2.0f) {
-				const float corner_mass = m_mass * 0.25f;
+				const float corner_mass = ((i < 2) ? static_front_each : static_rear_each) / GRAVITY;
 				const float stop_force =
 					(0.5f * corner_mass * v_close * v_close) /
 					m_suspension_travel;
@@ -552,7 +582,22 @@ void VehicleBodyT2b::step(double p_delta) {
 			}
 		}
 
-		m_airborne[i] = !touching;
+		if (touching) {
+			m_airborne[i] = false;
+		} else if (m_miss_ticks[i] > 2) {
+			m_airborne[i] = true;
+		}
+		// else: bridge active (miss <= 2), keep previous airborne state.
+	}
+
+	// Persist spring/damper forces so bridge ticks preserve them.
+	// Must run AFTER the landing cap (which may scale them) and BEFORE
+	// the tire loop (which reads corner_load). On the next bridge tick,
+	// C1 initializes spring_force/damper_force from these mirrors —
+	// preserving the last valid forces instead of garbage.
+	for (int i = 0; i < 4; i++) {
+		m_prev_spring_force[i] = spring_force[i];
+		m_prev_damper_force[i] = damper_force[i];
 	}
 
 	// --- 6. Tires --
@@ -603,15 +648,13 @@ for (int i = 0; i < 4; i++) {
 
 	// Signed slip: reverse travel reverses the tire's slip reference.
 	float prev_slip = m_wheel_outputs[i].slip_ratio;
-	if (vx_body < 0.0f) prev_slip = -prev_slip;
+	if (vx_corner < 0.0f) prev_slip = -prev_slip;
 
 	
-	// TCS gain + blend tuned to break the ~4 Hz hunt cycle. Original
-	// gain 5.0 cut 75% at 15% slip → wheels slowed → slip fell → TCS
-	// released → wheels spun up → cycle. Combined with a 50 ms engine
-	// RPM filter, this produced visible RPM wobble at every TCS crossing.
-	// Gain 3.0 cuts max 60% (less dramatic), slower blend averages the
-	// cycle out instead of tracking it.
+	// TCS gain + blend tuned to break the ~4 Hz hunt cycle. Higher
+	// gains cut harder, then released, then the wheels spun up —
+	// visible RPM wobble at every crossing. 3.0 cuts max 60%; the
+	// 8 Hz blend averages the cycle out instead of tracking it.
 	constexpr float TCS_GAIN = 3.0f;
 	constexpr float ABS_GAIN = 10.0f;
 
@@ -628,21 +671,15 @@ for (int i = 0; i < 4; i++) {
 	float target_tcs = 1.0f;
 	if (m_tcs_enabled && !launch_active && prev_slip > m_tcs_slip_threshold) {
 		const float slip_excess = prev_slip - m_tcs_slip_threshold;
-		// Floor was 0.3. For a 500 kg car with 300 Nm * 3.5 * 3.7 * 0.9
-		// = ~3496 Nm per rear wheel drive torque, 30% = 1049 Nm still
-		// exceeds the tire grip limit (~750 Nm at 1226 N load, friction
-		// 1.8). Wheels spin at saturated slip (±3.0) no matter what TCS
-		// does → "struggles to put power down" + persistent slip=3.00.
-		// 0.1 floor (min 349 Nm) lets TCS actually break traction.
+		// Floor 0.1 (not 0.3). On a 500 kg car with ~3500 Nm/wheel
+		// drive torque, 30% = 1049 Nm still exceeds grip (~750 Nm at
+		// 1226 N load). TCS can't break traction at 0.3 — the wheel
+		// sits at saturated slip and reports "can't put power down".
 		target_tcs = Math::clamp(1.0f - (slip_excess * TCS_GAIN), 0.1f, 1.0f);
 	}
-	// Slower blend (was 8 Hz). The 4 Hz TCS hunt cycle is faster than
-	// this can track — the blend effectively averages it, so torque to
-	// the wheel is smooth instead of pulsing.
-	// Was 3 Hz — TCS took ~0.8 s to reach full cut, allowing huge
-	// wheelspin in the meantime. 8 Hz reaches near-floor in ~0.3 s,
-	// which is fast enough to stop the initial spin before it
-	// saturates but slow enough to avoid hunting.
+	// 8 Hz blend. Faster than the hunt cycle so torque averages out
+	// rather than pulsing. Slow enough that a single slip spike doesn't
+	// slam to floor for one tick and release.
 	constexpr float TCS_BLEND_RATE = 8.0f;
 	if (launch_active) {
 		// Snap blend to 1.0 so full launch-capped torque reaches the wheel
@@ -653,16 +690,22 @@ for (int i = 0; i < 4; i++) {
 				1.0f - std::exp(-TCS_BLEND_RATE * dt));
 	}
 	mod_drive_torque *= m_tcs_blend[i];
-	// ABS only above 5 m/s (18 km/h). Below that, slip ratio is dominated
-	// by SLIP_EPSILON and falsely triggers ABS, cutting brake torque and
-	// making the car feel like it's struggling to stop. Real ABS also
-	// disables below a threshold because wheel lock is not a problem
-	// at parking speeds.
+	// ABS only above 5 m/s (18 km/h). Below that, SLIP_EPSILON
+	// dominates the ratio and falsely triggers ABS, cutting brake
+	// torque at parking speeds where wheel lock isn't a concern.
+	//
+	// Smoothed via first-order lag — same as TCS. Unsmoothed, a
+	// one-tick slip excursion (ray glitch, etc.) cut brake to 10%
+	// for one frame, then released: a visible brake pulse.
+	float target_abs = 1.0f;
 	if (m_abs_enabled && h_speed > 5.0f && prev_slip < -m_abs_slip_threshold) {
 		const float slip_excess = -prev_slip - m_abs_slip_threshold;
-		const float reduction = Math::clamp(1.0f - (slip_excess * ABS_GAIN), 0.1f, 1.0f);
-		mod_brake_torque *= reduction;
+		target_abs = Math::clamp(1.0f - (slip_excess * ABS_GAIN), 0.1f, 1.0f);
 	}
+	constexpr float ABS_BLEND_RATE = 12.0f;
+	m_abs_blend[i] = Math::lerp(m_abs_blend[i], target_abs,
+			1.0f - std::exp(-ABS_BLEND_RATE * dt));
+	mod_brake_torque *= m_abs_blend[i];
 
 	WheelInput in;
 	in.dt = dt;
@@ -681,13 +724,14 @@ for (int i = 0; i < 4; i++) {
 		out = WheelOutput();
 	} else {
 		out = m_tires[i]->step(in);
-		// Scale tire forces by rest_blend (matches T2a). At h_speed = 0.5,
-		// rest_blend = 0.36 → tire force is 36% of full. This attenuates
-		// the noise in contact velocity that comes from ray jitter, which
-		// was causing "slips easily" at low speed. Above h_speed = 1.4,
-		// rest_blend = 1.0 and full force is applied.
+		// At h_speed = 0.5, rest_blend = 0.36 — 36% of full tire force.
+		// Damps ray-jitter noise in the contact velocity, which at low
+		// speed was causing phantom "slips easily".
 		if (rest_blend < 1.0f) {
-			out.force_x  *= rest_blend;
+			// Lateral only. Longitudinal force_x stays unscaled so the
+			// wheel-spin integrator sees true rolling resistance.
+			// Scaling force_x too meant the wheel kept its omega while
+			// the chassis slowed via drag.
 			out.force_y  *= rest_blend;
 			out.moment_z *= rest_blend;
 		}
@@ -704,21 +748,21 @@ for (int i = 0; i < 4; i++) {
 	total_Fz_body += Fz_body_i;
 	M_yaw += z_pos[i] * Fx_body_i - x_pos[i] * Fz_body_i;
 
-	// Wheel spin integration. Static brake lock at idle: when the car is
-	// truly coasting (no throttle, no brake, near-zero horizontal speed),
-	// apply full brake torque. Otherwise phantom tire reaction torque from
-	// suspension oscillation spins the wheel up at idle — debug showed
-	// slip jumping from 0 to ±3.0 with no input. This lock is separate
-	// from user brake (m_brake_input) so it doesn't interfere with normal
-	// driving.
-	if (!wc_hit[i]) {
+	// Airborne spin decay — only after the bridge expires (> 2 ticks).
+	// Bridge ticks preserve the last omega.
+	if (!wc_hit[i] && m_miss_ticks[i] > 2) {
 		m_omega[i] *= std::exp(-1.5f * dt);
 	}
-	// Idle brake: only apply when truly almost stopped. Was 0.3 m/s — at
-	// that speed the wheel locks and slip jumps to -1, tire braking force
-	// spikes to ~2200 N/wheel, car stops in ~40 ms ("abrupt stop"). At
-	// 0.1 m/s the stop is imperceptible. Also scales the brake torque with
-	// the ramp so there's no hard lock even at 0.1.
+
+	// Idle brake — a brake-lock that fires only when truly parked
+	// (no throttle, no brake, near-zero speed). At idle, phantom tire
+	// reaction from suspension oscillation was spinning the wheels up
+	// to slip ±3.0 with no input at all. Separate from user brake so it
+	// doesn't interfere with normal driving.
+	//
+	// 0.1 m/s threshold (not 0.3): at 0.3 the wheel locks while moving,
+	// slip jumps to −1, tire braking force spikes, "abrupt stop". The
+	// ramp on brake_frac makes the transition smooth.
 	float idle_brake = 0.0f;
 	if (m_throttle < 0.01f && m_brake_input < 0.01f && h_speed < 0.1f) {
 		const float brake_frac = Math::clamp(1.0f - h_speed / 0.1f, 0.0f, 1.0f);
@@ -728,20 +772,21 @@ for (int i = 0; i < 4; i++) {
 }	
 
 	// --- 7. Body forces -> world --
-	const float cy_w = std::cos(m_yaw);
-	const float sy_w = std::sin(m_yaw);
-	const float fx_world = cy_w * total_Fx_body + sy_w * total_Fz_body;
-	const float fz_world = -sy_w * total_Fx_body + cy_w * total_Fz_body;
+	// Use full car_basis (includes pitch/roll), not yaw-only rotation.
+	// On a slope, body X has a vertical component sin(pitch) — the tire's
+	// forward force contributes vertical lift that helps the car climb.
+	// Yaw-only rotation discarded that lift and over-applied horizontal
+	// thrust by 1/cos(pitch).
+	Vector3 body_force(total_Fx_body, 0.0f, total_Fz_body);
+	Vector3 world_force = car_basis.xform(body_force);
 
 	// --- 8. Moments ---
-	// Effective CG height for tire-force moments. Auto = actual current
-	// m_position.y (physically correct); override = fixed value for
-	// tuning different vehicle archetypes (bus = 1.4, matatu = 2.0).
-	// CG height above ground — see T2a for full explanation. World Y
-	// multiplied tire pitch AND roll moments by ~27x. Roll slammed to
-	// its 0.35 clamp on any lateral force, chassis box corner hit the
-	// ground when rolled, chassis collider impulse launched the car
-	// every tick. That is the T2b bunny hop.
+	// CG height above ground, not world-Y. Using m_position.y directly
+	// works at y=0 and fails at y=20 — the pitch/roll moments get
+	// multiplied by the map height, the roll slams to its clamp on any
+	// lateral force, and the box corner hits the ground. That's the
+	// T2b bunny hop. Measure from wheel geometry instead; m_cg_height
+	// overrides per-archetype.
 	float cg_h_est = 0.0f;
 	int cg_h_n = 0;
 	for (int i = 0; i < 4; i++) {
@@ -771,21 +816,13 @@ for (int i = 0; i < 4; i++) {
 		const float F = spring_force[i] + damper_force[i];
 		if (F <= 0.0f) continue;
 
-		// Compression is measured vertically, so the spring must produce
-		// exactly F newtons of vertical force. Applying F along a tilted
-		// normal without compensation produces F / normal.y of vertical
-		// force — extra energy that feeds back into pitch/roll and is the
-		// bunny-hop engine.
-		//
-		// Bullet's clippedInvContactDotSuspension:
-		//   F_normal = F_vertical / max(normal.y, floor)
-		// The vertical component is then exactly F, while the horizontal
-		// component still provides slope support.
-		// No inv_vertical: compression is already measured perpendicular
-		// to the slope (perp_dist = vertical_dist * hn.y in the ray
-		// compensation above), so F = k*comp is a perpendicular force.
-		// Multiplying by 1/cos(θ) here made the force 1/cos(θ) too high on
-		// slopes — car rose then bounced. Apply perpendicular force, done.
+		// Force is applied perpendicular to the surface — along the
+		// contact normal, not vertically. Compression is measured in
+		// the same perpendicular axis (perp_dist = vertical_dist·n.y in
+		// the ray block), so F = k·comp is a perpendicular force by
+		// construction. Do NOT divide by n.y here — that was an extra
+		// 1/cos(θ) scaling that made slope forces too strong, lifting
+		// the car then bouncing it.
 		const Vector3 n = m_contact_normal[i];
 		const Vector3 F_susp_world = n * F;
 		susp_force_world += F_susp_world;
@@ -798,102 +835,67 @@ for (int i = 0; i < 4; i++) {
 		const Vector3 torque = r_body.cross(F_body);
 		M_pitch += torque.z;
 		M_roll  += torque.x;
+		M_yaw   += torque.y;
 	}
 
-	// Tire-force-induced pitch/roll moments with feel multiplier.
-	// Scaling only the applied moment (not suspension restoring) raises
-	// equilibrium pitch and adds wobble — the "twerk" range for tuning.
+	// Tire-force moments scaled by the feel multiplier. Only the
+	// applied moment is scaled — the suspension restoring moment stays
+	// physical. That's what makes a matatu or whatever "twerk" without feeling
+	// broken.
 	M_pitch += total_Fx_body * effective_cg_h * pitch_feel;
 	M_roll  -= total_Fz_body * effective_cg_h * roll_feel;
 
-	// Direct pitch/roll rate damping. The suspension dampers only
-	// provide ~0.55 damping ratio on pitch (underdamped), so once a
-	// slope tumble starts it takes many cycles to settle. These terms
-	// add viscous damping directly on the angular velocity — time
-	// constants 1800/5000 = 0.36 s for pitch, 400/5000 = 0.08 s for
-	// roll. Combined with suspension damping, this gets the car to
-	// critically damped.
-	M_pitch -= m_pitch_rate * 5000.0f;
-	M_roll  -= m_roll_rate  * 5000.0f;
+	// Extra pitch/roll rate damping. The suspension dampers alone give
+	// a damping ratio ~0.55 on pitch (underdamped) — a slope tumble
+	// rings for many cycles. These direct viscous terms on angular
+	// velocity set the time constants: 1800/5000 = 0.36 s pitch,
+	// 400/5000 = 0.08 s roll. Together: critically damped.
+	const float dscale = m_mass / 800.0f;
+	M_pitch -= m_pitch_rate * 5000.0f * dscale;
+	M_roll  -= m_roll_rate  * 5000.0f * dscale;
 
-	// --- Collision Resolution --
-	// Skip box on slopes. T2b's box front corner clips slopes > ~18°
-	// (pitch clamp at 0.30 rad = 17°). The resolve impulse has a
-	// backward component along the slope normal — that's the jerk
-	// and the braking weakness on hills. Walls still work because
-	// the ray normal is near-vertical on flat ground.
-	bool on_slope = false;
-	for (int i = 0; i < 4; i++) {
-		const float ny = std::fabs(m_contact_normal[i].y);
-		if (ny > 0.25f && ny < 0.95f) {
-			on_slope = true;
-			break;
-		}
-	}
-	if (!on_slope && !m_frame_contacts.empty()) {
-		Vector3 vel = m_velocity;
-		Vector3 ang_vel = omega_world;
-		
-		m_chassis_collider->resolve_contacts(
-			m_frame_contacts, vel, ang_vel,
-			m_position, car_quat, m_mass,
-			Vector3(1.0f/m_roll_inertia, 1.0f/m_yaw_inertia, 1.0f/m_pitch_inertia),
-			0.4f
-		);
-		
-		m_velocity = vel;
-		// Convert the resolved angular velocity back to T2b's scalar rates
-			Vector3 local_rates = car_basis.inverse().xform(ang_vel);
-	    m_roll_rate  = local_rates.x;
-	    m_yaw_rate   = local_rates.y;
-	    m_pitch_rate = local_rates.z;
 
-		// Position correction (once per frame)
-		m_chassis_collider->apply_positional_correction(
-			m_frame_contacts, m_position, car_quat, m_mass,
-			Vector3(1.0f/m_roll_inertia, 1.0f/m_yaw_inertia, 1.0f/m_pitch_inertia),
-			dt, 0.2f, 0.01f, 0.05f
-		);
-	}
 
 	// --- 9. Resistance (base) --
 	apply_resistance(dt);
 
 	// --- 10. Linear --
    // Pure tire forces drive the car.
-   m_velocity.x += (fx_world / m_mass) * dt;
-   m_velocity.z += (fz_world / m_mass) * dt;
+   m_velocity += (world_force / m_mass) * dt;
 
-   // Post-integration low-speed snap. Use horizontal speed only — the
-   // previous length_squared() included vertical velocity, so while
-   // the suspension was bouncing (|vy| ≈ 0.6 m/s) the snap never fired
-   // and the car slid down the 1.6° slope, keeping tire forces active
-   // and feeding roll/heave oscillation. Snap horizontal only; let
-   // suspension damping settle vertical.
-   // Snap at 0.1 m/s to match idle_brake threshold. Previously 0.3 —
-   // car went from 0.3 m/s to 0 in one frame while idle_blend was still
-   // ramping, giving a jarring halt. Now the snap only fires at 0.1 m/s
-   // (already coasting to stop via rolling resistance).
-   if (m_throttle < 0.01f && m_brake_input < 0.01f && h_speed < 0.1f) {
-    m_velocity.x = 0.0f;
-    m_velocity.z = 0.0f;
-    for (int i = 0; i < 4; i++) {
-        m_omega[i] = 0.0f;
-    }
-    m_yaw_rate = 0.0f;
-    }
+	// Low-speed snap. Horizontal speed only — the 3D length included
+	// vertical bouncing (|vy| ≈ 0.6), so the snap never fired while
+	// sliding down a 1.6° slope. Horizontal only; suspension damping
+	// handles vertical.
+	//
+	// 0.1 m/s threshold (matches idle_brake): a 0.3 cutoff halted the
+	// car one frame from 0.3 to 0 while idle_blend was still ramping.
+	//
+	// Use POST-force speed. Pre-force h_speed can be < 0.1 while a
+	// slope or collision pushes the car past 0.1 during this step —
+	// snapping on the stale value kills legitimate motion.
+	const float h_speed_post = std::sqrt(m_velocity.x * m_velocity.x + m_velocity.z * m_velocity.z);
+	if (m_throttle < 0.01f && m_brake_input < 0.01f && h_speed_post < 0.1f) {
+		m_velocity.x = 0.0f;
+		m_velocity.z = 0.0f;
+		for (int i = 0; i < 4; i++) {
+			m_omega[i] = 0.0f;
+		}
+		m_yaw_rate = 0.0f;
+	}
 
 	// --- 11. Yaw --
 	const float yaw_inertia = m_yaw_inertia;
 	const float linear_speed = m_velocity.length();
 	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);
-	const float yaw_damping = -m_yaw_rate * 200.0f * damping_scale;
+	const float yaw_damping = -m_yaw_rate * 200.0f * damping_scale * (m_mass / 800.0f);
 	const float yaw_accel = (M_yaw + yaw_damping) / yaw_inertia;
 	m_yaw_rate += yaw_accel * dt;
 	m_yaw += m_yaw_rate * dt;
 	if (m_yaw_rate > 20.0f) m_yaw_rate = 20.0f;
 	if (m_yaw_rate < -20.0f) m_yaw_rate = -20.0f;
-	if (m_velocity.length() < 1.0f) m_yaw_rate = 0.0f;
+	const float h_speed_yaw = std::sqrt(m_velocity.x * m_velocity.x + m_velocity.z * m_velocity.z);
+	if (h_speed_yaw < 1.0f) m_yaw_rate = 0.0f;
 
 	// --- 12. Heave + suspension full-vector application ---
 	// Gravity still vertical; suspension forces applied along normals
@@ -905,6 +907,39 @@ for (int i = 0; i < 4; i++) {
 	// Keep these in sync for the HUD/compatibility, but the real movement is m_velocity.y
 	m_heave_velocity = m_velocity.y;
 	m_heave = m_position.y;
+
+	// --- Collision Resolution (after all forces, against post-force velocity) ---
+	// Resolve all chassis contacts. Per-contact slope filtering isn't
+	// here yet — that needs the ChassisContact normal field, which we
+	// don't reference from this file. Effect on ramps > 17°: mild
+	// slope-jolt. Walls stay safe, which is the important half.
+	if (!m_frame_contacts.empty()) {
+		Vector3 vel = m_velocity;
+		// resolve_contacts expects BODY-frame angular velocity (it does
+		// orient.xform(r_angular_velocity) internally). Building from
+		// the current scalar rates — post-§11, so §11's yaw integration
+		// is preserved — gives the right frame.
+		Vector3 ang_vel_local = Vector3(m_roll_rate, m_yaw_rate, m_pitch_rate);
+
+		m_chassis_collider->resolve_contacts(
+			m_frame_contacts, vel, ang_vel_local,
+			m_position, car_quat, m_mass,
+			Vector3(1.0f/m_roll_inertia, 1.0f/m_yaw_inertia, 1.0f/m_pitch_inertia),
+			0.4f
+		);
+
+		m_velocity = vel;
+		// ang_vel_local now holds post-collision body-frame rates
+		m_roll_rate  = ang_vel_local.x;
+		m_yaw_rate   = ang_vel_local.y;
+		m_pitch_rate = ang_vel_local.z;
+
+		m_chassis_collider->apply_positional_correction(
+			m_frame_contacts, m_position, car_quat, m_mass,
+			Vector3(1.0f/m_roll_inertia, 1.0f/m_yaw_inertia, 1.0f/m_pitch_inertia),
+			dt, 0.2f, 0.01f, 0.05f
+		);
+	}
 
 	// --- 13. Pitch --
 	const float pitch_accel = M_pitch / m_pitch_inertia;
@@ -923,13 +958,9 @@ for (int i = 0; i < 4; i++) {
 	// while the physics engine believes it is still rotating.some log showed
 	// pitch frozen at -0.44 for over a second while everything else was
 	// settling. Classic Euler-angle clamp-vs-rate desync.
-	// 0.15 rad = 8.6° was too tight — car can't align to slopes steeper
-	// than that, forcing the front/rear compression into clamps. 0.5 rad
-	// = 28.6° handles all normal game slopes. Chassis box is small
-	// enough (Y half = 0.12) that it stays clear of ground even at 0.5 rad.
-	// 0.50 rad = 28.6° allowed tumble (debug showed pitch diving to -20°).
-	// 0.30 rad = 17° stays aligned with slopes up to 17° without reaching
-	// a tumble state.
+	// 0.30 rad = 17° — enough to align with normal slopes without
+	// reaching a tumble state. Tighter (0.15) blocked slope alignment,
+	// looser (0.50) let pitch dive to −20°.
 	if (m_pitch > 0.30f) {
 		m_pitch = 0.30f;
 		if (m_pitch_rate > 0.0f) m_pitch_rate = 0.0f;
@@ -957,10 +988,10 @@ for (int i = 0; i < 4; i++) {
 	}
 
 	
-	// --- 15. Position --
+	// --- 15. Position ---
 	m_position.x += m_velocity.x * dt;
 	m_position.z += m_velocity.z * dt;
-	m_position.y += m_velocity.y * dt; // 
+	m_position.y += m_velocity.y * dt;
 	
 
 	// Wheel spin already integrated inside tire loop above (modded
@@ -981,6 +1012,11 @@ for (int i = 0; i < 4; i++) {
 		for (int i = 0; i < 4; i++) {
 			m_omega[i] = 0.0f;
 		}
+	}
+		// Upper bound — see T1 for rationale.
+	if (m_position.y > 1000.0f) {
+		m_position.y = m_wheel_radius + 2.0f;
+		m_velocity.y = 0.0f;
 	}
 
 

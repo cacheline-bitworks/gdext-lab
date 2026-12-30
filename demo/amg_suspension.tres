@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="SuspensionPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://SuspensionPreset.cs" id="1_dlevu"]
+
+[resource]
+script = ExtResource("1_dlevu")
+SpringRateFront = 22000.0
+SpringRateRear = 20000.0
+DamperBumpFront = 3000.0
+DamperReboundFront = 4500.0
+DamperBumpRear = 2800.0
+DamperReboundRear = 4200.0

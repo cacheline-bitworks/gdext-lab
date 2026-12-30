@@ -5,13 +5,12 @@
 #include <godot_cpp/core/math.hpp>
 
 VehicleBody::VehicleBody() {
-	// Default drivetrain: AWD DrivetrainSimple with the legacy max torque.
-	// This preserves pre-swap behavior out of the box. Frontend can replace
-	// via set_drivetrain() at any time.
+	// Default drivetrain: AWD, torque matched to the body's limit.
+	// Frontend can swap in a beefier one via set_drivetrain() anytime.
 	Ref<DrivetrainSimple> default_dt;
 	default_dt.instantiate();
 	default_dt->set_max_wheel_torque(m_max_engine_torque);
-	default_dt->set_layout(m_drive_layout);  // 0 = AWD by default
+	default_dt->set_layout(m_drive_layout);
 	m_drivetrain = default_dt;
 }
 
@@ -137,6 +136,7 @@ void VehicleBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_wheel_radius"), &VehicleBody::get_wheel_radius);
 
 	ClassDB::bind_method(D_METHOD("set_yaw", "yaw"), &VehicleBody::set_yaw);
+	ClassDB::bind_method(D_METHOD("get_measured_hz"), &VehicleBody::get_measured_hz);
 
 	// RIDs
 	ClassDB::bind_method(D_METHOD("set_space_rid", "rid"), &VehicleBody::set_space_rid);
@@ -194,9 +194,10 @@ int VehicleBody::get_engine_state() const {
 // Driver input accessors
 //
 void VehicleBody::set_throttle(float p_val) {
-	// NaN passes both ternary comparisons (NaN < x and NaN > x are both
-	// false), so the raw NaN would propagate. Reject it here — a NaN
-	// throttle poisons slip, force, and velocity permanently.
+	// NaN blows through the ternary: NaN < 0 is false, NaN > 1 is false,
+	// so it lands in the "else" branch and passes through unchanged.
+	// Checked explicitly first — a NaN throttle poisons slip, force, and
+	// velocity permanently. Same pattern below in every setter.
 	if (std::isnan(p_val)) return;
 	m_throttle = p_val < 0.0f ? 0.0f : (p_val > 1.0f ? 1.0f : p_val);
 }
@@ -241,13 +242,8 @@ void VehicleBody::reset() {
 		m_wheel_outputs[i] = WheelOutput();
 	}
 
-	// Reset per-corner tire state. V3/V4 tires carry integrated state
-	// (relaxed slip ratio/angle, temperature) that does not clear on its
-	// own — a respawn mid-corner leaves the tire thinking it was still at
-	// the pre-respawn slip, producing phantom force for ~tau seconds.
-	// V1/V2's reset() is a no-op (stateless) but harmless to call. Tiers
-	// that override get_corner_count / get_corner_tire (all of them)
-	// receive the correct virtual dispatch here.
+	// V3/V4 tires carry state (slip lag, temperature) that survives a
+	// teleport. Ask each corner to reset itself. V1/V2 will no-op.
 	const int n = get_corner_count();
 	for (int i = 0; i < n; i++) {
 		Ref<TireModel> t = get_corner_tire(i);
@@ -270,14 +266,11 @@ void VehicleBody::apply_resistance(double p_dt) {
 	const float speed = v_h.length();
 
 	if (speed > 0.001f) {
-		// Rolling reduced from 200 -> 60 because integrate_wheel_spin now
-		// applies per-wheel rolling resistance. Without this reduction the
-		// car is double-resisted.
+		// Body-level rolling. The wheel integrator adds its own per-wheel
+		// rolling torque, so this one is deliberately small (60 N).
 		const float rolling = 60.0f;
-		// Skip the base drag term when the tier provides its own aero drag.
-		// T2c computes 0.5*rho*Cd*A*v^2 in step() — running both applies
-		// roughly double the physical drag (~10 m/s^2 at 360 km/h instead
-		// of ~4 m/s^2). has_custom_drag() is virtual, defaults to false.
+		// Skip the base drag if the tier runs its own aero (T2c does).
+		// Running both roughly doubles the drag at speed.
 		const float drag = has_custom_drag() ? 0.0f : (0.4f * speed * speed);
 		const float resist_decel = ((rolling + drag) / m_mass) * dt;
 		if (resist_decel >= speed) {
@@ -291,20 +284,20 @@ void VehicleBody::apply_resistance(double p_dt) {
 	}
 
 	// --- ANTI-CREEP --
-	// Check ONLY horizontal speed (X and Z). Ignore the Y-axis bouncing.
+	// Horizontal speed only. Y is the suspension bouncing, not creep.
 	float horizontal_speed = Vector2(m_velocity.x, m_velocity.z).length();
 
-	// Anti-creep only when COASTING — throttle released AND brake released.
-	// Without the brake check, braking at 0.1-3.0 m/s fired the anti-creep
-	// exponential damping AND the brake torque simultaneously, decelerating
-	// faster than intended and skewing the front/rear brake balance. Brake
-	// does the stopping when brake is pressed; anti-creep handles coasting.
+	// Coast-only. If the brake is pressed, let the brake do the stopping —
+	// anti-creep firing alongside it would skew the brake balance and
+	// decelerate faster than intended. Same for handbrake: it stops the
+	// car via rear torque; anti-creep would zero the un-braked fronts too,
+	// causing a visible low-speed lock jerk.
 	//
-	// Force-based, not kinematic: decel = crr * g, mass-independent, so a
-	// light car and a heavy bus feel the same creep. Entry at 1.0 m/s
-	// (walking pace) — the old 3.0 m/s threshold meant 30 m/s^2 of
-	// artificial drag at entry, which felt like an anchor dropping.
-	if (horizontal_speed < 1.0f && m_throttle < 0.01f && m_brake_input < 0.01f) {
+	// Decel is crr·g — mass-independent, so a light hatch and a heavy bus
+	// coast to a stop the same way. Entry threshold 1.0 m/s: walking pace,
+	// not a brick wall.
+	if (horizontal_speed < 1.0f && m_throttle < 0.01f
+			&& m_brake_input < 0.01f && m_handbrake_input < 0.01f) {
 		// Rolling-resistance coefficient, dimensionless. 0.015 is
 		// realistic for road tires on asphalt.
 		const float crr = 0.015f;
@@ -333,13 +326,10 @@ void VehicleBody::integrate_wheel_spin(int p_index, float p_force_x,
 	if (p_index < 0 || p_index > 3) {
 		return;
 	}
-	// Guard against invalid dt and multiplier before either reaches a
-	// division. NaN <= 0 is false in C++, so the NaN case must be checked
-	// explicitly. A zero multiplier divides by zero (alpha = inf, omega
-	// becomes NaN permanently); a NaN dt poisons every subsequent step.
-	// All current callers pass 1.0 or 2.0 (valid) and a positive dt, so
-	// this only fires on a frontend bug or a tier that forgot to pass
-	// the multiplier.
+	// A zero multiplier divides by zero (alpha = inf, omega becomes NaN
+	// permanently). NaN dt poisons every subsequent step. NaN checks are
+	// explicit because NaN <= 0 is false in C++ — the `<=` alone would
+	// let NaN through.
 	if (std::isnan(p_dt) || p_dt <= 0.0) return;
 	if (std::isnan(p_wheel_multiplier) || p_wheel_multiplier <= 0.0f) return;
 	const float dt = (float)p_dt;
@@ -348,28 +338,22 @@ void VehicleBody::integrate_wheel_spin(int p_index, float p_force_x,
 	const float effective_inertia = p_wheel_multiplier * m_wheel_inertia;
 
 	// represents two physical wheels).
-	// Smooth rolling resistance — magnitude ramps from 0 at rest to full
-	// at 0.5 rad/s (0.2 m/s wheel speed). No sign flip at ω=0, so the
-	// wheel can't chatter across the threshold and drift backward at rest.
+	// Rolling resistance ramps from zero at rest to full at 0.5 rad/s.
+	// No sign flip at zero, so the wheel settles instead of chattering.
 	const float omega_abs = std::fabs(m_omega[p_index]);
 	const float roll_mag = 40.0f * p_wheel_multiplier *
 							(omega_abs < 0.5f ? omega_abs / 0.5f : 1.0f);
 	const float roll_torque = -std::copysign(roll_mag, m_omega[p_index]);
 
-	// Static brake lock. When the wheel is at or below zero and the brake
-	// can overcome drive + tire reaction, the wheel stays locked. Without
-	// this, low-speed brake applications can spin the wheel up via tire
-	// reaction even while brake is held — the source of the "launch forward
-	// with brake" symptom. Only fires when omega is already non-positive,
-	// so it never interferes with driving (omega > 0) or throttle-only
-	// launches from standstill.
-	//
-	// Both-direction check (|net| <= brake). The original `net <= brake`
-	// comparison was asymmetric: it correctly held forward drive against
-	// brake, but wrongly held *backward* drive (reverse gear delivers
-	// negative drive torque) against brake, so reverse acceleration could
-	// never overcome brake torque. The abs form treats forward and reverse
-	// symmetrically.
+	// Static brake lock. At or below zero omega, if brake beats drive +
+	// tire reaction, the wheel stays locked at zero. Without this, low-speed
+	// brake can spin the wheel up via tire reaction — the "launches forward
+	// with brake held" bug. Only fires at non-positive omega, so it never
+	// interferes with driving or throttle-only launches.
+	// its not a hell cat, its a hell bug
+	// |net|, not net: `net <= brake` is asymmetric. Forward drive is held
+	// correctly, but reverse drive (negative torque) is also held, so
+	// reverse can never overcome brake. Abs treats both the same.
 	if (p_brake_torque > 0.0f && m_omega[p_index] <= 0.0f) {
 		const float net_accel_torque = p_drive_torque + reaction;
 		if (std::fabs(net_accel_torque) <= p_brake_torque) {
@@ -381,20 +365,16 @@ void VehicleBody::integrate_wheel_spin(int p_index, float p_force_x,
 	const float alpha = (p_drive_torque - p_brake_torque + reaction + roll_torque) / effective_inertia;
 	m_omega[p_index] += alpha * dt;
 
-	// Symmetric omega clamp. The old genesis `if < 0 -> 0` clamp made reverse
-	// physically impossible: the drivetrain can deliver negative drive
-	// torque (reverse gear), but the clamp zeroed omega every step, so
-	// the wheel never produced backward force and the car could only be
-	// pushed backward from outside. Low-speed stability is handled by
-	// the rolling-resistance ramp (roll_mag ∝ |omega| below 0.5 rad/s)
-	// and the per-tier post-snaps, not by forbidding negative spin.
-	// Symmetric omega clamp. 500 rad/s = 720 km/h at zero slip on a
+	// Symmetric omega clamp. 500 rad/s = ~720 km/h at zero slip on a
 	// 0.4 m wheel — well above any realistic speed, but finite so a
-	// runaway drive cannot produce infinite omega. The earlier 200
-	// (=288 km/h zero-slip) was capping realistic top speeds once
-	// slip entered the falling side of the Pacejka curve (~201 km/h
-	// observed). If a specific vehicle needs a tighter cap, do it
-	// at the vehicle config level, not in the shared integrator.
+	// runaway drive can't produce infinite omega.
+	//
+	// no its somehow 490 km/h not 750
+	//
+	// Symmetric, not `if < 0 -> 0`: the drivetrain can deliver negative
+	// torque (reverse). A one-sided clamp makes reverse physically
+	// impossible — the wheel never spins backward. Low-speed stability
+	// is the rolling-resistance ramp's job, not the clamp's.
 	constexpr float MAX_OMEGA = 500.0f;
 	if (m_omega[p_index] > MAX_OMEGA) m_omega[p_index] = MAX_OMEGA;
 	if (m_omega[p_index] < -MAX_OMEGA) m_omega[p_index] = -MAX_OMEGA;
@@ -416,19 +396,17 @@ Ref<TireModel> VehicleBody::get_corner_tire(int) const {
 // Tuning Setters & Getters
 //
 void VehicleBody::set_mass(float p_mass) {
-	// NaN > 100 is false, so the ternary accidentally falls through to
-	// 100.0f — correct outcome but not by design. Make it explicit so
-	// the intent is clear and can't be broken by a future refactor.
+	// NaN's comparisons all return false, so the ternary lands on 100 kg.
+	// Technically valid — but a 100 kg "car" is not what anyone meant.
 	if (std::isnan(p_mass)) return;
 	m_mass = p_mass > 100.0f ? p_mass : 100.0f;
 	update_derived_inertias();
 }
 
 void VehicleBody::set_max_engine_torque(float p_val) {
-	// Reject NaN — would poison every drive torque and hence every wheel
-	// in every tier. Clamp to [0, 20000] — above that is a config bug
-	// (wrong units: Nm vs mNm vs something). Negative is nonsensical for
-	// an engine (reverse uses gear ratio, not negative torque).
+	// 20000 Nm ceiling catches unit bugs (Nm vs mNm vs something).
+	// Negative torque is nonsensical — reverse uses gear ratio, not
+	// a negative torque.
 	if (std::isnan(p_val)) return;
 	if (p_val < 0.0f) p_val = 0.0f;
 	if (p_val > 20000.0f) p_val = 20000.0f;
@@ -460,13 +438,12 @@ float VehicleBody::get_max_steer_angle() const { return m_max_steer_angle; }
 float VehicleBody::get_mass() const { return m_mass; }
 
 void VehicleBody::set_cg_to_front(float p_cg) {
-	// Math::clamp does not handle NaN (both comparisons return false,
-	// NaN propagates through). Reject before clamping — a NaN cg would
-	// propagate into load split, weight transfer, and geometry offsets.
+	// Math::clamp doesn't catch NaN (both bounds comparisons are false).
+	// Reject explicitly first — NaN would propagate into load split.
 	if (std::isnan(p_cg)) return;
-	// Clamp CG so it doesn't go outside the wheelbase
+	// Keep the CG between the axles, at least 0.5 m from either one.
 	m_cg_to_front = Math::clamp(p_cg, 0.5f, m_wheel_base - 0.5f);
-	// Crucial: keep the wheelbase math intact!
+	// Rear arm is derived — recompute so the two stay in sync.
 	m_cg_to_rear = m_wheel_base - m_cg_to_front;
 }
 float VehicleBody::get_cg_to_front() const { return m_cg_to_front; }
@@ -480,9 +457,8 @@ float VehicleBody::get_brake_bias() const { return m_brake_bias; }
 
 void VehicleBody::set_drive_layout(int p_layout) {
 	m_drive_layout = p_layout;
-	// Forward to drivetrain so the two stay in sync. Without this,
-	// set_drive_layout only changes a body field that the swapped drivetrain
-	// never reads — silent no-op on swapped tiers.
+	// Forward to the drivetrain too. Otherwise the body field updates
+	// but a swapped drivetrain never hears about it — silent no-op.
 	if (m_drivetrain.is_valid()) {
 		m_drivetrain->set_layout(p_layout);
 	}
@@ -525,10 +501,7 @@ float VehicleBody::get_wheel_omega(int p_index) const {
 
 void VehicleBody::set_suspension_mount(int p_index, const Vector3 &p_pos) {
 	if (p_index >= 0 && p_index < 4) {
-		// Reject NaN. Suspension mounts feed the raycast origin (T2c) and
-		// body-frame force application (all tiers). A NaN mount poisons
-		// every corner force calculation on the next step, and the
-		// poisoned force poisons velocity, then position — permanent.
+		// NaN mount poisons the raycast origin and every corner force.
 		if (std::isnan(p_pos.x) || std::isnan(p_pos.y) || std::isnan(p_pos.z)) return;
 		m_suspension_mounts[p_index] = p_pos;
 	}
@@ -557,8 +530,8 @@ float VehicleBody::get_aero_balance() const {
 
 void VehicleBody::set_cg_height(float p_val) {
 	if (std::isnan(p_val)) return;
-	// 0 = auto (use m_position.y). Positive = fixed override. Cap at 3m
-	// (semi-truck scale) — above that is tuning nonsense.
+	// 0 = auto (measured from suspension). 3 m ceiling = semi-truck scale;
+	// anything above is tuning nonsense.
 	m_cg_height = Math::clamp(p_val, 0.0f, 3.0f);
 }
 float VehicleBody::get_cg_height() const { return m_cg_height; }

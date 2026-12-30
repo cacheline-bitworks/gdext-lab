@@ -41,6 +41,9 @@ void DrivetrainMid::_bind_methods() {
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_inertia"), "set_engine_inertia", "get_engine_inertia");
 
     ClassDB::bind_method(D_METHOD("get_engine_rpm_free"), &DrivetrainMid::get_engine_rpm_free);
+    ClassDB::bind_method(D_METHOD("set_engine_rpm_filter_tau", "val"), &DrivetrainMid::set_engine_rpm_filter_tau);
+    ClassDB::bind_method(D_METHOD("get_engine_rpm_filter_tau"), &DrivetrainMid::get_engine_rpm_filter_tau);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_rpm_filter_tau"), "set_engine_rpm_filter_tau", "get_engine_rpm_filter_tau");
 
     // Launch control
     ClassDB::bind_method(D_METHOD("set_launch_control_enabled", "enabled"), &DrivetrainMid::set_launch_control_enabled);
@@ -75,9 +78,9 @@ Ref<EngineBase> DrivetrainMid::get_engine() const {
 }
 
 void DrivetrainMid::set_gear(int p_gear) {
-    // Clamp to [-1, 6]: -1 reverse, 0 neutral, 1..6 forward.
-    // Old version silently mapped out-of-range to 0 (neutral), which felt
-    // like "the car died" when someone passed 7 or -2.
+    // Clamp to [-1, 6]: -1 reverse, 0 neutral, 1..6 forward. Out of
+    // range used to map silently to 0 (neutral) — "the car died" when
+    // someone passed 7 or -2.
     if (p_gear < -1) p_gear = -1;
     if (p_gear >  6) p_gear =  6;
     DrivetrainBase::set_gear(p_gear);
@@ -139,9 +142,8 @@ DrivetrainResult DrivetrainMid::do_step(const std::array<float, 4> &wheel_rpms,
     const bool in_neutral = (m_gear == 0);
     const float natural_engine_rpm = std::fabs(avg_driven_rpm * ratio * m_final_drive);
 
-    // Launch state machine — unchanged. Requires gear==1, so neutral never
-    // enters launch (player revs manually in neutral, then shifts to 1st to
-    // arm launch — that's the manual transmission workflow).
+    // Launch state machine. Requires gear == 1 — neutral never enters
+    // launch. Player revs in neutral, then shifts to 1st to arm.
     if (m_launch_control_active) {
         if (!m_launch_control_enabled
                 || throttle < 0.5f
@@ -158,11 +160,10 @@ DrivetrainResult DrivetrainMid::do_step(const std::array<float, 4> &wheel_rpms,
         }
     }
 
-    // --- 3a. Neutral: free-rev mode ---
-    // In neutral the gearbox is decoupled from wheels, so wheel-derived RPM
-    // is 0 (ratio = 0). Without a state variable, throttle does nothing.
-    // Here we use m_engine_rpm_free as the true engine state — it integrates
-    // torque/inertia after the engine step (see 4b below).
+    // --- 3a. Neutral: free-rev mode --
+    // In neutral the gearbox is decoupled — wheel-derived RPM is 0
+    // (ratio = 0), so throttle would do nothing without a state
+    // variable. m_engine_rpm_free integrates torque/inertia below.
     float engine_rpm_input;
 
     if (in_neutral) {
@@ -194,23 +195,19 @@ DrivetrainResult DrivetrainMid::do_step(const std::array<float, 4> &wheel_rpms,
         m_engine_rpm_free = engine_rpm_input;
     }
 
-    // --- 4. Engine step ---
+    // -- 4. Engine step ---
     const EngineOutput eo = m_engine->step(engine_rpm_input, throttle, dt);
 
-    // --- 4b. Free-rev integration (neutral only) ---
-    // Engine RPM integrates from net torque / flywheel inertia. Torque
-    // includes the engine's own friction (always negative) and combustion
-    // (positive with throttle, zero at overrun or rev limiter). This gives
-    // the classic behavior: throttle blips rev up, lift coasts down to
-    // idle, rev limiter bounces near redline.
+    // -- 4b. Free-rev integration (neutral only) ---
+    // RPM integrates net torque / flywheel inertia — throttle blips rev
+    // up, lift coasts to idle, rev limiter bounces near redline.
     if (in_neutral && dt > 0.0f && m_engine_inertia > 0.001f) {
         const float alpha_rad = eo.torque / m_engine_inertia;
         m_engine_rpm_free += alpha_rad * RPM_PER_RAD_S * dt;
 
-        // Clamp to sensible bounds. Lower = idle floor (no stall model).
-        // Upper = a touch above typical redline (8000) so the engine's own
-        // RevLimitCut state machine drives the bounce — free state can
-        // briefly over-read while the limiter catches up.
+        // Lower = idle floor (no stall model). Upper = slightly above
+        // typical redline so the engine's own RevLimitCut drives the
+        // bounce — free state can briefly over-read as the limiter catches up.
         constexpr float MIN_FREE_RPM = 800.0f;
         constexpr float MAX_FREE_RPM = 8200.0f;
         if (m_engine_rpm_free < MIN_FREE_RPM) m_engine_rpm_free = MIN_FREE_RPM;
@@ -232,8 +229,8 @@ DrivetrainResult DrivetrainMid::do_step(const std::array<float, 4> &wheel_rpms,
         r.wheel_torque[i] = effective_axle_torque * m_drive_fraction[i];
     }
 
-    // Differential Logic: transfer torque from the faster-spinning wheel 
-    // to the slower-spinning wheel if locked.
+    // LSD behavior: transfer torque from faster-spinning side to slower
+    // when the diff is locked.
     if (m_diff_lock > 0.0f) {
         // Calculate left and right average driven RPMs
         float left_rpm = 0.0f, right_rpm = 0.0f;
@@ -258,15 +255,12 @@ DrivetrainResult DrivetrainMid::do_step(const std::array<float, 4> &wheel_rpms,
         // Transfer factor: how much torque to move from fast to slow wheel
         float transfer_torque = rpm_diff * m_diff_lock * 0.5f;
 
-        // Clamp transfer to half the axle torque. Without this, a
-        // spinning wheel produced unbounded rpm_diff (thousands of RPM),
-        // transfer_torque grew past the base axle torque, and one wheel
-        // ended up with NEGATIVE torque (braking it) while the other
-        // got double-loaded. On a RWD burnout this fed back into the
-        // tire model as violent slip oscillation. A real LSD clutch pack
-        // has finite preload — transfer can't exceed what the clutch
-        // holds. Half the axle torque is a generous in-game bound that
-        // still lets the diff act clearly without destabilizing.
+        // Clamp transfer to half the axle torque. Without it, a spinning
+        // wheel produced unbounded rpm_diff → transfer exceeded base axle
+        // torque → one wheel got negative torque (braking), the other
+        // double-loaded. RWD burnouts fed that back as slip oscillation.
+        // Half the axle torque is generous — clear LSD effect, bounded
+        // against instability.
         const float max_transfer = std::fabs(effective_axle_torque) * 0.5f;
         if (transfer_torque >  max_transfer) transfer_torque =  max_transfer;
         if (transfer_torque < -max_transfer) transfer_torque = -max_transfer;
@@ -315,7 +309,6 @@ void DrivetrainMid::set_final_drive(float p_ratio) {
 float DrivetrainMid::get_final_drive() const { return m_final_drive; }
 
 void DrivetrainMid::set_efficiency(float p_eff) {
-    // Math::clamp does not handle NaN — reject before clamping.
     if (std::isnan(p_eff)) return;
     m_efficiency = Math::clamp(p_eff, 0.0f, 1.0f);
 }
@@ -330,6 +323,13 @@ void DrivetrainMid::set_engine_inertia(float p_val) {
     if (p_val < 0.02f) p_val = 0.02f;
     if (p_val > 1.0f)  p_val = 1.0f;
     m_engine_inertia = p_val;
+}
+void DrivetrainMid::set_engine_rpm_filter_tau(float p_val) {
+    if (std::isnan(p_val)) return;
+    // 0.01 = effectively no smoothing (pass-through); 0.5 = slow lag
+    // that feels disconnected. 0.15 default balances TCS hunting
+    // suppression against response feel.
+    m_engine_rpm_filter_tau = Math::clamp(p_val, 0.01f, 1.0f);
 }
 void DrivetrainMid::set_launch_control_enabled(bool p_enabled) {
     m_launch_control_enabled = p_enabled;

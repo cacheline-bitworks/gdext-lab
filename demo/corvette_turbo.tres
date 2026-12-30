@@ -1,0 +1,10 @@
+[gd_resource type="Resource" script_class="TurboPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://TurboPreset.cs" id="1_8a5un"]
+
+[resource]
+script = ExtResource("1_8a5un")
+TurboMaxRpm = 150000.0
+TurboMaxBoost = 2.5
+TurboTau = 1.0
+TurboBoostGain = 2.0

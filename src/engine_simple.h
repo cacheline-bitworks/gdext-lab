@@ -6,9 +6,9 @@ class EngineSimple : public EngineBase {
     GDCLASS(EngineSimple, EngineBase)
 
     private:
-    float m_max_torque = 300.0f;
-    float m_idle_rpm   = 800.0f;
-    float m_redline_rpm = 8000.0f;
+    float m_max_torque  = 300.0f;  // crank N·m ceiling at peak (mid-RPM)
+    float m_idle_rpm    = 800.0f;  // RPM floor; also the low end of the curve
+    float m_redline_rpm = 8000.0f; // RPM ceiling; torque cuts to 0 at/above
 
     protected:
     static void _bind_methods();

@@ -19,13 +19,10 @@ VehicleBodyT1::VehicleBodyT1() {
 	rear_v1.instantiate();
 	m_rear_tire = rear_v1;
 
-	// Instantiate simple Chassis Collider.
-	// Box bottom must clear ground at T1's CG height.
-	// T1's CG sits at (radius - mount.y) = 0.34 - (-0.05) = 0.39 above
-	// ground (set by the ray snap). Original box bottom = CG - 0.5 =
-	// -0.11 (11 cm below ground) → chassis collider fires every frame →
-	// friction eats tire force → T1 can't accelerate on slopes.
-	// Shrink to match T2a: box bottom at CG - 0.17 = 0.22 above ground.
+	// Chassis box. Its bottom must clear the ground at T1's CG height.
+	// T1 CG is radius − mount.y = 0.39 above ground (set by the ray
+	// snap). Box bottom at CG − 0.17 = 0.22 above — enough clearance
+	// that the box never penetrates and fires every frame.
 	m_chassis_collider.instantiate();
 	Vector3 half_extents((m_wheel_base * 0.4f), 0.12f, (m_track_width * 0.35f));
 	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.05f, 0.0f);
@@ -63,10 +60,8 @@ void VehicleBodyT1::_bind_methods() {
 
 void VehicleBodyT1::reset() {
 	VehicleBody::reset();
-	// Yaw and yaw_rate are T1-specific state — base reset() does not
-	// know about them. Without clearing, a spun car respawns still
-	// spun and still rotating. Base reset already cleared m_velocity,
-	// m_omega[0..3], and tire state.
+	// Base reset() doesn't know about yaw — clear it too, or a spun
+	// car respawns still spinning.
 	m_yaw = 0.0f;
 	m_yaw_rate = 0.0f;
 }
@@ -75,12 +70,16 @@ float VehicleBodyT1::get_yaw() const { return m_yaw; }
 float VehicleBodyT1::get_yaw_rate() const { return m_yaw_rate; }
 float VehicleBodyT1::get_speed() const { return m_velocity.length(); }
 Vector3 VehicleBodyT1::get_velocity() const { return m_velocity; }
-
 void VehicleBodyT1::step(double p_delta) {
+	_record_tick();
 	const float dt = (float)p_delta;
 	if (dt <= 0.0f) {
 		return;
 	}
+
+	// Refresh derived inertias every step (cheap; immune to setter order).
+	update_derived_inertias();
+
 	if (!m_front_tire.is_valid() || !m_rear_tire.is_valid()) {
 		return;
 	}
@@ -118,34 +117,33 @@ void VehicleBodyT1::step(double p_delta) {
 				m_dbg_ray_hit = hit_pos;
 				m_dbg_ray_normal = hit_normal;
 
-				// Snap Y position so wheels touch the ground.
-				// We MUST use the genius  H-Architecture mount (RideHeight) to find
-				// the exact chassis center height. Using just wheel_radius
-				// forces the chassis box into the ground.
-				float target_y = hit_pos.y - m_suspension_mounts[0].y + m_wheel_radius;
-				
-				// Smoothly interpolate the Y position so it doesn't pop on harsh edges
-				m_position.y = Math::lerp(m_position.y, target_y, 0.5f);
-				
-				// Zero out Y velocity since we are hovering
-				m_velocity.y = 0.0f;
+			// Snap to ground. The mount height — that H-architecture
+			// RideHeight — is the exact chassis center. Using wheel_radius
+			// alone would drive the box into the ground.
+			float target_y = hit_pos.y - m_suspension_mounts[0].y + m_wheel_radius;
+
+			// Lerp 50% so a harsh edge doesn't pop the car.
+			m_position.y = Math::lerp(m_position.y, target_y, 0.5f);
+
+			// Hovering — kill any leftover Y velocity.
+			m_velocity.y = 0.0f;	
 			}
 		}
 	}
 
-	// --- Drivetrain step --
-	// Bicycle model: m_omega[0] is the front axle (both front wheels),
-	// m_omega[1] is the rear axle (both rear wheels). Duplicate to four
-	// wheel positions for the drivetrain, and sum pairs on the way back.
-	// One-frame delay: m_omega is from the end of last frame, this frame's
-	// torque is applied at the wheel-spin integrator below.
-	// --- Chassis Collision Query first --
+	// --- Chassis Collision Query ---
+	// Runs before the drivetrain so wheel omegas handed to the drivetrain
+	// are last-frame's values — that's the one-frame delay the wheel-spin
+	// integrator accounts for below.
 	Basis car_quat_basis = Basis(Vector3(0, 1, 0), m_yaw);
 	Quaternion car_quat = car_quat_basis.get_rotation_quaternion();
 	Vector3 omega_world = car_quat_basis.xform(Vector3(0, m_yaw_rate, 0));
 	m_chassis_collider->query_world(m_space_rid, m_chassis_rid, m_position, car_quat, m_velocity, dt, m_frame_contacts);
 
-	
+	// --- Drivetrain step ---
+	// Bicycle model: m_omega[0] = front axle (both wheels), m_omega[1] =
+	// rear. Duplicate to four wheel positions for the drivetrain, sum
+	// pairs on the way back.
 	std::array<float, 4> wheel_rpms = {
 		m_omega[0] * RPM_PER_RAD_S,
 		m_omega[0] * RPM_PER_RAD_S,
@@ -205,12 +203,11 @@ void VehicleBodyT1::step(double p_delta) {
 	rear_input.dt = dt;
 
 	// --- 5. Tires --
-	// Rest regime: fade tire force to zero below walking pace when
-	// coasting. Without this, residual wheel omega and yaw_rate
-	// produce nonzero slip at idle → phantom force → self-sustaining
-	// oscillation (same bug fixed in T2a and T2b). Below threshold,
-	// call idle_step so stateful tires (V3 relaxation, V4 thermal)
-	// keep updating instead of freezing at their last values.
+	// Rest regime: below walking pace, while coasting, fade tire force
+	// to zero. Otherwise residual wheel omega and yaw_rate generate
+	// phantom slip at idle — the car buzzes against itself forever.
+	// idle_step lets stateful tires (V3 relaxation, V4 thermal) advance
+	// instead of freezing at last-slip values.
 	const float h_speed = std::sqrt(m_velocity.x * m_velocity.x + m_velocity.z * m_velocity.z);
 	const bool coasting = (m_throttle < 0.01f && (m_brake_input < 0.01f || h_speed < 0.1f));
 	const float rest_blend = coasting ? Math::clamp(h_speed / 1.4f, 0.0f, 1.0f) : 1.0f;
@@ -265,14 +262,16 @@ void VehicleBodyT1::step(double p_delta) {
 	m_velocity.z += (fz_world / m_mass) * dt;
 
 	// --- Chassis Collision Resolution --
-	// Skip box when the ray shows we're on a slope. T1 has no pitch
-	// (box stays level while ground tilts), so the 1.04 m box front
-	// corner drops into any slope > ~18°. The resolve impulse has a
-	// backward component along the slope normal → kills forward
-	// momentum → "abrupt stop while climbing." Detecting slopes from
-	// the ray hit normal (not box contacts) keeps walls working:
-	// the ray goes world-down so it never sees walls (those are
-	// caught by the box independently on flat ground, ny ≈ 1).
+	// Skip the box on slopes. T1 has no pitch — the box stays level
+	// while the ground tilts, so the front corner digs into any slope
+	// past ~18°. The resolve impulse points partly backward along the
+	// slope normal and kills forward momentum — "abrupt stop while
+	// climbing."
+	//
+	// Detecting via the ray hit normal, not box contacts: the ray fires
+	// world-down so it never sees walls. Walls stay handled by the box
+	// on flat ground (ray ny ≈ 1 there).
+	// issue still there
 	bool on_slope = false;
 	if (m_dbg_ray_found) {
 		const float ny = std::fabs(m_dbg_ray_normal.y);
@@ -308,16 +307,13 @@ void VehicleBodyT1::step(double p_delta) {
 
 	// --- 10. Yaw integration --
 	const float yaw_inertia = m_yaw_inertia;
-	// Damping scaled like T2b: strong at low speed (kills residual spin),
-	// tapering at speed (natural countersteer feel). Old flat -30 was
-	// ~100x too weak. Yaw inertia default is 3000 for 800 kg; damping
-	// coefficient of 30 N·m per rad/s produces damping accel of only
-	// 0.01*rate, giving a 100-second time constant — spin-outs never
-	// settled. 200 × scale (1..16) gives 200..3200 effective, matching
-	// the tiers above.
+	// Damping scales with speed. Strong at low speed (kills residual
+	// spin, no 3-point-turn drift), tapers at speed (natural countersteer
+	// feel). The 200 × (1..16) range gives 200–3200 N·m/(rad/s) — enough
+	// to settle a spin in a few seconds at any speed.
 	const float linear_speed = m_velocity.length();
 	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);
-	const float yaw_damping = -m_yaw_rate * 200.0f * damping_scale;
+	const float yaw_damping = -m_yaw_rate * 200.0f * damping_scale * (m_mass / 800.0f);
 
 	const float yaw_accel = (mz_body + yaw_damping) / yaw_inertia;
 	m_yaw_rate += yaw_accel * dt;
@@ -352,13 +348,21 @@ void VehicleBodyT1::step(double p_delta) {
 
 	// --- 14. Safety Net (Fall through map rescue) --
 	if (m_position.y < -10.0f) {
-		m_position.y = m_wheel_radius + 2.0f; // Snap to a safe height above the void
+		m_position.y = m_wheel_radius + 2.0f;
 		m_velocity = Vector3(0.0f, 0.0f, 0.0f);
 		m_yaw = 0.0f;
 		m_yaw_rate = 0.0f;
 		for (int i = 0; i < 4; i++) {
 			m_omega[i] = 0.0f;
 		}
+	}
+
+	// Upper bound — symmetric with the fall-through rescue. Without this,
+	// a large upward impulse (bad collision, future heave bug) sends the
+	// car to the moon and it stays there. 1000 m is far above any track.
+	if (m_position.y > 1000.0f) {
+		m_position.y = m_wheel_radius + 2.0f;
+		m_velocity.y = 0.0f;
 	}
 }	
 	//

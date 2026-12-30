@@ -4,6 +4,29 @@ using GDExtensionBindgen;
 [Tool]
 public partial class CarVisual : Node3D
 {
+	// 
+	// About moving this node in the scene editor:
+	//
+	// You can — but its GlobalPosition/GlobalBasis get overwritten every
+	// frame at runtime from the physics body (see _Process, the
+	// `GlobalPosition = _renderSmoothedPos` line). The visual snaps to
+	// wherever the body is, which is wherever SimulationManager spawned it
+	// (SpawnMarker + SpawnOffsets). Moving this node in the editor does
+	// NOT move the car in-game.
+	//
+	// If you're trying to change where the car spawns: edit SpawnMarker
+	// (position + yaw — +X is "forward") or SpawnOffsets on SimulationManager.
+	// If you're trying to change where the wheels sit relative to the car:
+	// edit WheelBase / TrackWidth / RideHeight on the ChassisPreset — NOT
+	// the pivot transforms in the scene (they get overwritten by
+	// ApplyPresets at runtime).
+	//
+	// The only reason to touch a pivot transform in the editor is when
+	// PreviewChassis/PreviewWheels are null — then the scene exports are
+	// the source of truth and this all still works. Once you link presets,
+	// presets win. Every frame. Yes, even the one you're editing right now.
+	// 
+
 	private VehicleBody? _car;
 
 	[ExportGroup("Chassis Dimensions")]
@@ -61,6 +84,30 @@ public partial class CarVisual : Node3D
 	[Export] public bool CreateHeadlightSpots = true;
 	[Export] public bool CreateTailGlow = true;
 
+	[ExportGroup("Preset Sync (Editor)")]
+	// Drag the same presets the CarConfig uses here. When set, `_Process`
+	// runs `ApplyPresets()` every editor frame — so what you see in the
+	// viewport (box, wheel positions, wheel radius, equilibrium
+	// compression) matches runtime exactly. Without these the editor
+	// falls back to the scene exports and those can drift from the preset
+	// the CarConfig actually uses.
+	//
+	// Why not just "use the preset automatically"? Because CarConfig →
+	// VisualScene is a one-way reference (PackedScene), and PackedScene →
+	// CarConfig back would be circular. Three small preset refs is the
+	// boring answer that works.
+	//
+	// Heads up: editing WheelBase / BoxOffset / WheelRadius in the
+	// Inspector while these are linked is pointless — ApplyPresets
+	// overwrites them next frame. Edit the preset instead. (The fields
+	// stay in the Inspector because legacy scenes without preset links
+	// still need them.)
+	[Export] public ChassisPreset? PreviewChassis;
+	[Export] public WheelPreset? PreviewWheels;
+	// Optional. Enables equilibrium-compression preview (wheels sit where
+	// they'll rest at runtime, not floating at zero compression).
+	[Export] public SuspensionPreset? PreviewSuspension;
+
 	[ExportGroup("Editor Preview")]
 	[Export] public bool ShowPreview = true;
 	[Export] public float PreviewCamberFront = -0.0262f;
@@ -110,6 +157,12 @@ public partial class CarVisual : Node3D
 	private Vector3 _baseFL, _baseFR, _baseRL, _baseRR;
 	private float[] _wheelSpinAngle = new float[4];
 
+	// Wheel visual scale — comes from WheelPreset.WheelScale. Held here
+	// because SetTarget calls ApplyCleanTransforms AFTER ApplyPresets,
+	// which used to wipe the scale back to Vector3.One on the same frame.
+	// Classic order-of-operations bug. (Ask me how I know.)
+	private float _wheelScale = 1f;
+
 	private ImmediateMesh? _debugMesh;
 	private MeshInstance3D? _debugMeshInstance;
 	private bool _hasDebugVerts;
@@ -143,18 +196,28 @@ public partial class CarVisual : Node3D
 	private float[] _currComp = new float[4];
 	private float[] _prevSteer = new float[4];
 	private float[] _currSteer = new float[4];
-    private float[] _prevCamber = new float[4];
+	private float[] _prevCamber = new float[4];
 	private float[] _currCamber = new float[4];
 	private float[] _prevOmega = new float[4];
 	private float[] _currOmega = new float[4];
+	// Whether we've captured at least one valid snapshot. Guards _Process
+	// and _PhysicsProcess before the first snap (e.g., before SetTarget
+	// has run or before the first physics tick). Set true by SnapInterpolation.
 	private bool _hasInterp;
+	// Low-frequency AI smoothing state. Captured when the body actually
+	// stepped (position changed this physics tick) — not every tick.
+	private Vector3 _currVel = Vector3.Zero;
+	private Vector3 _renderSmoothedPos = Vector3.Zero;
+	private Quaternion _renderSmoothedRot = Quaternion.Identity;
+	private float _stepTimer = 0f;         // seconds since last actual step
+	private float _stepInterval = 0.016f;  // measured step period (16ms = 60 Hz default)
 
 	// Smoothed "how hard the suspension is working" signal, in m/s of
 	// compression change per physics tick, summed across all 4 corners.
 	// Near 0 on a smooth straight; rises on curbs, bumps, kerbs, rough
 	// patches, landings. Camera uses this for surface-roughness shake.
 	private float _bumpEnergy;
-	public float BumpEnergy => _bumpEnergy;	
+	public float BumpEnergy => _bumpEnergy;
 
 	public override void _Ready()
 	{
@@ -220,8 +283,8 @@ public partial class CarVisual : Node3D
 	{
 		if (!AutoFixTransforms) return;
 
-		// 1. Kill the common glTF Pivot rotation (90, ±90, 0). Pivot should only
-		// carry position + suspension compression.
+		// 1. Kill the common glTF Pivot rotation (90, ±90, 0). Pivot should
+		// only carry position + suspension compression.
 		for (int i = 0; i < 4; i++)
 		{
 			if (_wheelPivots[i] != null)
@@ -245,7 +308,6 @@ public partial class CarVisual : Node3D
 			if (_wheelMeshes[i] != null)
 			{
 				_wheelMeshes[i]!.Position = Vector3.Zero;
-				_wheelMeshes[i]!.Scale = Vector3.One;
 			}
 		}
 
@@ -255,6 +317,16 @@ public partial class CarVisual : Node3D
 		if (_wheelMeshes[1] != null) _wheelMeshes[1]!.RotationDegrees = FR_WheelMeshEulerDeg;
 		if (_wheelMeshes[2] != null) _wheelMeshes[2]!.RotationDegrees = RL_WheelMeshEulerDeg;
 		if (_wheelMeshes[3] != null) _wheelMeshes[3]!.RotationDegrees = RR_WheelMeshEulerDeg;
+
+		// 3. Wheel scale — from WheelPreset.WheelScale (default 1).
+		// Previously the scale was assigned inside ApplyPresets, then
+		// SetTarget's ApplyCleanTransforms wiped it back to Vector3.One on
+		// the same frame. Wrong order of operations — moving the scale
+		// application here (and tracking the source value in _wheelScale)
+		// means it survives whatever path runs last.
+		for (int i = 0; i < 4; i++)
+			if (_wheelMeshes[i] != null)
+				_wheelMeshes[i]!.Scale = Vector3.One * _wheelScale;
 	}
 
 	private void CalculateHardpoints()
@@ -319,6 +391,38 @@ public partial class CarVisual : Node3D
 		SnapInterpolation();
 	}
 
+	// Copy preset geometry into the scene exports. Called twice:
+	//   - By SimulationManager.SpawnCar, before SetTarget — presets are
+	//     the runtime source of truth and SetTarget reads exports.
+	//   - By _Process in the editor when PreviewChassis/PreviewWheels are
+	//     linked — so the viewport reflects the preset, not stale exports.
+	//
+	// This is the fix for "the editor shows one thing, runtime another".
+	// Before this, moving the CarVisual node in the editor kept the box in
+	// the old local spot while the runtime kept pushing the box at spawn.
+	// Confusing to look at, and a real source of "wait, why did the box
+	// move in-game?" bugs.
+	public void ApplyPresets(ChassisPreset chassis, WheelPreset wheels)
+	{
+		WheelBase = chassis.WheelBase;
+		TrackWidth = chassis.TrackWidth;
+		RideHeight = chassis.RideHeight;
+		SuspensionTravel = chassis.SuspensionTravel;
+		CgOffsetX = chassis.CgOffsetX;
+		BoxHalfExtents = chassis.BoxHalfExtents;
+		BoxOffset = chassis.BoxOffset;
+
+		WheelRadius = wheels.WheelRadius;
+		FL_WheelMeshEulerDeg = wheels.FL_WheelMeshEulerDeg;
+		FR_WheelMeshEulerDeg = wheels.FR_WheelMeshEulerDeg;
+		RL_WheelMeshEulerDeg = wheels.RL_WheelMeshEulerDeg;
+		RR_WheelMeshEulerDeg = wheels.RR_WheelMeshEulerDeg;
+		_wheelScale = wheels.WheelScale;
+
+		CalculateHardpoints();
+		ApplyCleanTransforms();
+	}
+
 	// Snap immediately after teleport/respawn/tier swap.
 	public void SnapInterpolation()
 	{
@@ -346,6 +450,15 @@ public partial class CarVisual : Node3D
 		RenderBasis = b;
 		_hasInterp = true;
 		_bumpEnergy = 0f;
+
+		// Reset smoothing state — a snap means instant visual relocation,
+		// no extrapolation or lerp should smear from the old position.
+		_renderSmoothedPos = p;
+		_renderSmoothedRot = b.GetRotationQuaternion();
+		Vector3 v = _car.GetVelocity();
+		_currVel = v.IsFinite() ? v : Vector3.Zero;
+		_stepTimer = 0f;
+		_stepInterval = 0.016f;
 	}
 
 	private Basis ReadCarBasis()
@@ -481,14 +594,14 @@ public partial class CarVisual : Node3D
 		}
 	}
 
-
-		public override void _PhysicsProcess(double delta)
+	public override void _PhysicsProcess(double delta)
 	{
 		if (Engine.IsEditorHint()) return;
 		if (_car == null || !GodotObject.IsInstanceValid(_car)) return;
 
 		Vector3 newPos = _car.GetPosition();
 		if (!newPos.IsFinite()) return;
+		Basis newBasis = ReadCarBasis();
 
 		if (!_hasInterp || _currPos.DistanceSquaredTo(newPos) > 25.0f)
 		{
@@ -496,19 +609,50 @@ public partial class CarVisual : Node3D
 			return;
 		}
 
-		_prevPos = _currPos;
-		_prevBasis = _currBasis;
-		for (int i = 0; i < 4; i++)
-		{
-			_prevComp[i] = _currComp[i];
-			_prevSteer[i] = _currSteer[i];
-			_prevCamber[i] = _currCamber[i];
-			_prevOmega[i] = _currOmega[i];
-		}
+		// Detect an actual scheduler step by checking BOTH position and
+		// rotation. The old position-only check (> 0.0001 m² = 1 cm²) failed
+		// whenever the car moved slower than ~0.6 m/s or was yawing in place:
+		// _currBasis froze, _stepTimer grew unbounded, and yaw jumped/stepped
+		// robotically when the threshold was finally crossed.
+		bool posMoved = newPos.DistanceSquaredTo(_currPos) > 1e-8f;
+		bool rotMoved = !newBasis.IsEqualApprox(_currBasis);
+		bool stepFired = posMoved || rotMoved;
 
-		_currPos = newPos;
-		_currBasis = ReadCarBasis();
-		CaptureCornerState(_currComp, _currSteer, _currCamber, _currOmega);
+		Vector3 v = _car.GetVelocity();
+		if (!v.IsFinite()) v = Vector3.Zero;
+		bool stationary = v.LengthSquared() < 1e-4f && !stepFired;
+
+		if (stepFired)
+		{
+			_stepInterval = _stepTimer + (float)delta;
+			if (_stepInterval < 0.005f) _stepInterval = 0.016f;
+			if (_stepInterval > 0.25f) _stepInterval = 0.25f;
+			_stepTimer = 0f;
+
+			_prevPos = _currPos;
+			_prevBasis = _currBasis;
+			for (int i = 0; i < 4; i++)
+			{
+				_prevComp[i] = _currComp[i];
+				_prevSteer[i] = _currSteer[i];
+				_prevCamber[i] = _currCamber[i];
+				_prevOmega[i] = _currOmega[i];
+			}
+
+			_currPos = newPos;
+			_currBasis = newBasis;
+			_currVel = v;
+
+			CaptureCornerState(_currComp, _currSteer, _currCamber, _currOmega);
+		}
+		else
+		{
+			_stepTimer += (float)delta;
+			// Don't let the timer grow while parked — otherwise the first step
+			// after a stop gets a huge _stepInterval and the interpolation
+			// fraction becomes tiny for a long time.
+			if (stationary) _stepTimer = 0f;
+		}
 
 		// Bump energy: sum |compression delta| per tick → m/s of suspension
 		// work, smoothed with an exponential filter. This is what the camera
@@ -528,8 +672,25 @@ public partial class CarVisual : Node3D
 
 		if (Engine.IsEditorHint())
 		{
-			ApplyCleanTransforms();
-			CalculateHardpoints();
+			// Editor preview: if the user linked presets, use THEM — that's
+			// the runtime's source of truth. ApplyPresets does the whole
+			// dance (exports ← preset, hardpoints, clean transforms) and
+			// running it every frame is fine (~20 assignments).
+			//
+			// Editing a pivot in the editor? It snaps back next frame. That's
+			// the point — presets win. Unlink the presets if you want to
+			// experiment with raw scene exports.
+			if (PreviewChassis != null && PreviewWheels != null)
+			{
+				ApplyPresets(PreviewChassis, PreviewWheels);
+			}
+			else
+			{
+				// Legacy mode — no preview presets linked. Use whatever's on
+				// the exports. Won't reflect preset edits, but nothing breaks.
+				ApplyCleanTransforms();
+				CalculateHardpoints();
+			}
 			ApplyEditorPreview();
 			DrawDebugGeometry();
 			return;
@@ -540,27 +701,40 @@ public partial class CarVisual : Node3D
 		if (!_hasInterp)
 			SnapInterpolation();
 
-		// Engine-provided fraction through the current physics tick.
-		// Correctly handles phase between physics ticks and render frames.
-		float f = Mathf.Clamp((float)Engine.GetPhysicsInterpolationFraction(), 0f, 1f);
+		// Unified interpolation fraction between the last two scheduler steps.
+		// Uses _stepTimer (completed physics ticks since the last step) plus
+		// Godot's sub-tick fraction. This replaces the old exponential
+		// smoothing, which caused rotational lag and mismatched the wheels
+		// (which used GetPhysicsInterpolationFraction directly).
+		float physDelta = 1.0f / Mathf.Max(1, Engine.PhysicsTicksPerSecond);
+		float subTick = Mathf.Clamp((float)Engine.GetPhysicsInterpolationFraction(), 0f, 1f);
+		float timeSinceStep = _stepTimer + subTick * physDelta;
+		float t = Mathf.Clamp(timeSinceStep / Mathf.Max(_stepInterval, 0.001f), 0f, 1f);
 
-		Vector3 renderPos = _prevPos.Lerp(_currPos, f);
-		if (!renderPos.IsFinite()) return;
+		// Exact interpolation between _prev and _curr (both position and
+		// rotation). For 60 Hz cars t == GetPhysicsInterpolationFraction(),
+		// matching Godot's standard physics interpolation. For low-freq AI
+		// cars t spans 0..1 over the actual scheduler interval, so body and
+		// wheels stay on the same timeline.
+		Vector3 renderPos = _prevPos.Lerp(_currPos, t);
+		if (!renderPos.IsFinite()) renderPos = _currPos;
 
 		Quaternion qPrev = _prevBasis.GetRotationQuaternion();
 		Quaternion qCurr = _currBasis.GetRotationQuaternion();
-		Basis renderBasis = new Basis(qPrev.Slerp(qCurr, f));
+		_renderSmoothedRot = qPrev.Slerp(qCurr, t).Normalized();
+		Basis renderBasis = new Basis(_renderSmoothedRot);
 
+		_renderSmoothedPos = renderPos;
 		RenderPosition = renderPos;
 		RenderBasis = renderBasis;
 		GlobalPosition = renderPos;
 		GlobalBasis = renderBasis;
 
-		// 1. Interpolated suspension compression -> Pivot Y
-		float cFL = Mathf.Lerp(_prevComp[0], _currComp[0], f);
-		float cFR = Mathf.Lerp(_prevComp[1], _currComp[1], f);
-		float cRL = Mathf.Lerp(_prevComp[2], _currComp[2], f);
-		float cRR = Mathf.Lerp(_prevComp[3], _currComp[3], f);
+		// 1. Interpolated suspension compression → Pivot Y
+		float cFL = Mathf.Lerp(_prevComp[0], _currComp[0], t);
+		float cFR = Mathf.Lerp(_prevComp[1], _currComp[1], t);
+		float cRL = Mathf.Lerp(_prevComp[2], _currComp[2], t);
+		float cRR = Mathf.Lerp(_prevComp[3], _currComp[3], t);
 
 		if (_wheelPivots[0] != null) _wheelPivots[0]!.Position = new Vector3(_baseFL.X, _baseFL.Y + cFL, _baseFL.Z);
 		if (_wheelPivots[1] != null) _wheelPivots[1]!.Position = new Vector3(_baseFR.X, _baseFR.Y + cFR, _baseFR.Z);
@@ -568,10 +742,10 @@ public partial class CarVisual : Node3D
 		if (_wheelPivots[3] != null) _wheelPivots[3]!.Position = new Vector3(_baseRR.X, _baseRR.Y + cRR, _baseRR.Z);
 
 		// 2. Interpolated steering (visSign already applied during capture)
-		float sFL = Mathf.Lerp(_prevSteer[0], _currSteer[0], f);
-		float sFR = Mathf.Lerp(_prevSteer[1], _currSteer[1], f);
-		float sRL = Mathf.Lerp(_prevSteer[2], _currSteer[2], f);
-		float sRR = Mathf.Lerp(_prevSteer[3], _currSteer[3], f);
+		float sFL = Mathf.Lerp(_prevSteer[0], _currSteer[0], t);
+		float sFR = Mathf.Lerp(_prevSteer[1], _currSteer[1], t);
+		float sRL = Mathf.Lerp(_prevSteer[2], _currSteer[2], t);
+		float sRR = Mathf.Lerp(_prevSteer[3], _currSteer[3], t);
 
 		if (_wheelSteers[0] != null) _wheelSteers[0]!.Rotation = new Vector3(0, sFL, 0);
 		if (_wheelSteers[1] != null) _wheelSteers[1]!.Rotation = new Vector3(0, sFR, 0);
@@ -581,7 +755,7 @@ public partial class CarVisual : Node3D
 		// 3. Interpolated camber
 		for (int i = 0; i < 4; i++)
 		{
-			float camber = Mathf.Lerp(_prevCamber[i], _currCamber[i], f);
+			float camber = Mathf.Lerp(_prevCamber[i], _currCamber[i], t);
 			if (_wheelCambers[i] != null) _wheelCambers[i]!.Rotation = new Vector3(camber, 0, 0);
 		}
 
@@ -589,7 +763,7 @@ public partial class CarVisual : Node3D
 		float dt = (float)delta;
 		for (int i = 0; i < 4; i++)
 		{
-			float omega = Mathf.Lerp(_prevOmega[i], _currOmega[i], f);
+			float omega = Mathf.Lerp(_prevOmega[i], _currOmega[i], t);
 			_wheelSpinAngle[i] -= omega * dt;
 			if (_wheelSpins[i] != null)
 				_wheelSpins[i]!.Rotation = new Vector3(0, 0, _wheelSpinAngle[i]);
@@ -598,6 +772,7 @@ public partial class CarVisual : Node3D
 		UpdateLights();
 		DrawDebugGeometry();
 	}
+
 	// --- Lights ---
 
 	private static StandardMaterial3D MakeEmissiveMat(Color color, float energy)
@@ -811,6 +986,28 @@ public partial class CarVisual : Node3D
 		if (!ShowPreview) return;
 		if (_wheelSteers[0] == null || _wheelCambers[0] == null) return;
 
+		// --- Pivot position at equilibrium compression ---
+		// Editor preview used to leave pivots wherever the scene had them
+		// (because `_Process` only writes them at runtime). Result: an editor
+		// that showed wheels floating above the ground, and a runtime that
+		// suddenly dropped them 6 cm. "Extreme precision"? Not so much.
+		//
+		// We compute the rest compression from static load / spring rate.
+		// If no suspension preset is linked, show zero compression (spawn
+		// state, before gravity settles).
+		float compFront = 0f, compRear = 0f;
+		if (PreviewChassis != null && PreviewSuspension != null)
+		{
+			compFront = ComputeEquilibriumCompression(true, PreviewChassis, PreviewSuspension);
+			compRear = ComputeEquilibriumCompression(false, PreviewChassis, PreviewSuspension);
+		}
+
+		if (_wheelPivots[0] != null) _wheelPivots[0]!.Position = new Vector3(_baseFL.X, _baseFL.Y + compFront, _baseFL.Z);
+		if (_wheelPivots[1] != null) _wheelPivots[1]!.Position = new Vector3(_baseFR.X, _baseFR.Y + compFront, _baseFR.Z);
+		if (_wheelPivots[2] != null) _wheelPivots[2]!.Position = new Vector3(_baseRL.X, _baseRL.Y + compRear, _baseRL.Z);
+		if (_wheelPivots[3] != null) _wheelPivots[3]!.Position = new Vector3(_baseRR.X, _baseRR.Y + compRear, _baseRR.Z);
+
+		// Steering / camber preview — unchanged from before.
 		if (_wheelSteers[0] != null) _wheelSteers[0]!.Rotation = new Vector3(0, -PreviewSteer - PreviewToeFront, 0);
 		if (_wheelSteers[1] != null) _wheelSteers[1]!.Rotation = new Vector3(0, -PreviewSteer + PreviewToeFront, 0);
 		if (_wheelSteers[2] != null) _wheelSteers[2]!.Rotation = new Vector3(0, -PreviewToeRear, 0);
@@ -820,6 +1017,36 @@ public partial class CarVisual : Node3D
 		if (_wheelCambers[1] != null) _wheelCambers[1]!.Rotation = new Vector3(+PreviewCamberFront, 0, 0);
 		if (_wheelCambers[2] != null) _wheelCambers[2]!.Rotation = new Vector3(-PreviewCamberRear, 0, 0);
 		if (_wheelCambers[3] != null) _wheelCambers[3]!.Rotation = new Vector3(+PreviewCamberRear, 0, 0);
+	}
+
+	// Static-load / spring-rate = equilibrium compression. Matches the
+	// formula in the C++ step():
+	//   T2a (bicycle): load = weight * (cg_other / wb)           [one spring per axle]
+	//   T2b/c (4-wheel): load = weight * (cg_other / wb) * 0.5   [one spring per wheel]
+	//   k_scaled = spring_rate * (mass / 800)
+	//   comp = load / k_scaled
+	// Returns 0 for T1 (no suspension) — the editor shows wheels at the base
+	// position which is what T1 does at runtime too (hover raycast clamps
+	// ride height, no spring compression).
+	private float ComputeEquilibriumCompression(bool front, ChassisPreset chassis, SuspensionPreset susp)
+	{
+		if (chassis.Mass < 1f || chassis.WheelBase < 0.1f) return 0f;
+		if (chassis.Tier == 1) return 0f;
+
+		float totalWeight = chassis.Mass * 9.81f;
+		float wb = chassis.WheelBase;
+		float cgFront = Mathf.Clamp(wb * 0.5f - chassis.CgOffsetX, 0.5f, wb - 0.5f);
+		float cgRear = wb - cgFront;
+
+		float staticAxle = front
+			? totalWeight * (cgRear / wb)
+			: totalWeight * (cgFront / wb);
+		if (chassis.Tier >= 3) staticAxle *= 0.5f;   // 4-corner: split across 2 wheels
+
+		float k = (front ? susp.SpringRateFront : susp.SpringRateRear) * (chassis.Mass / 800f);
+		if (k < 1f) return 0f;
+
+		return Mathf.Clamp(staticAxle / k, 0f, chassis.SuspensionTravel);
 	}
 
 	private void DrawDebugGeometry()

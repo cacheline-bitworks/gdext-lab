@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="ChassisPreset" load_steps=2 format=3 uid="uid://n0810stlvbtx"]
+
+[ext_resource type="Script" uid="uid://rg1ph6d5ftu7" path="res://ChassisPreset.cs" id="1_que5v"]
+
+[resource]
+script = ExtResource("1_que5v")
+DisplayName = "Chassis"
+Tier = 4
+Mass = 2000.0
+WheelBase = 3.3
+TrackWidth = 1.4
+RideHeight = -0.1
+SuspensionTravel = 0.2
+CgOffsetX = 0.25
+BoxHalfExtents = Vector3(2.4, 0.6, 0.8)
+BoxOffset = Vector3(-0.2, 0.7, 0.007)
+BodyCgHeight = 0.0
+PitchFeel = 1.0
+RollFeel = 1.0

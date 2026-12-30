@@ -12,18 +12,19 @@ using namespace godot;
 //
 class TireModelV4 : public TireModelV3 {
 	GDCLASS(TireModelV4, TireModelV3)
-       // TireModelV4 thermal state. Calibrated so that:
-//   - Straight 80 km/h (0 slip power): tires cool to ambient in ~10 s.
-//   - Moderate corner (5 kW): warms to ~55 °C over 30 s, plateaus there.
-//   - Aggressive corner (30 kW): reaches 90 °C in ~15 s.
-//   - Sustained drift (50 kW): approaches 130 °C, overheats after 30 s.
-// These values are compressed vs. real tires (which take minutes) so that
-// the thermal mechanic matters on a game-length timescale.
-    float m_temperature     = 30.0f;    // Current tire temperature (Celsius)
-    float m_ambient_temp    = 30.0f;    // Track/air temp
-    float m_optimal_temp    = 90.0f;     // Peak grip temp
-    float m_heating_rate    = 0.0008f;   //How fast slip heats the tire
-    float m_cooling_rate    = 0.03f;     // How fast airflow cools the tire
+
+	// Thermal state. Calibrated so that:
+	//   - Straight 80 km/h (0 slip power): tires cool to ambient in ~10 s.
+	//   - Moderate corner (5 kW): warms to ~55 °C over 30 s, plateaus there.
+	//   - Aggressive corner (30 kW): reaches 90 °C in ~15 s or faster.
+	//   - Sustained drift (50 kW): approaches 130 °C, overheats after 30 s,(actually faster that i expected) .
+	// These values are compressed vs. real tires (which take minutes) so
+	// that the thermal mechanic matters on a game-length timescale.
+	float m_temperature     = 30.0f;    // Current tire temperature (°C)
+	float m_ambient_temp    = 30.0f;    // Track/air temperature (°C)
+	float m_optimal_temp    = 90.0f;    // Peak-grip temperature (°C)
+	float m_heating_rate    = 0.0008f;  // Slip power → °C multiplier (1/(W·s))
+	float m_cooling_rate    = 0.03f;    // Airflow cooling rate (1/s)
 
 	 
 protected:

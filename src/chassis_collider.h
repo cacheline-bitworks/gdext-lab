@@ -21,11 +21,9 @@ struct ChassisContact {
     Vector3 normal_world;  // points from the obstacle TOWARD the chassis
     float   depth;         // TRUE penetration depth in meters (from shape pairs)
     bool    predictive;    // found by sweep-ahead; depth ~ 0, nothing to depenetrate
-    // Stiff (belly plate) contacts use full baumgarte + huge max_push.
-    // Belly plate is the "highly resistant" anti-sink armor — catches
-    // the car when the main box fails to (tunneling, deep penetration,
-    // hard belly landing). Never interferes with normal driving because
-    // it sits below the box at max-compression height.
+    // Stiff contacts use full baumgarte and 10× max_push — deep
+    // penetrations that need to clear in one frame. Set by the belly
+    // plate, or inferred from depth > 5 cm in the solver.
     bool    stiff = false;
 };
 
@@ -37,7 +35,7 @@ protected:
 
 private:
     Ref<BoxShape3D> m_box_shape;
-    Ref<BoxShape3D> m_belly_shape;            // NEW: thin panel below box, anti-sink armor
+    Ref<BoxShape3D> m_belly_shape;            // Thin panel below box — deep-penetration armor
     Ref<CapsuleShape3D> m_front_bumper;
     Ref<CapsuleShape3D> m_rear_bumper;
     Ref<SphereShape3D> m_roof_sphere;         // Flip assist
@@ -50,20 +48,21 @@ private:
     float m_corner_offset_x = 1.0f;
     float m_corner_offset_z = 0.8f;
 
-    // NEW: belly plate configuration.
-    // Position: its bottom edge at m_belly_bottom_offset (negative = below CG).
-    // Default -0.39 = max-compression wheel bottom for the default geometry
-    // (mount.y -0.05, wheel radius 0.34). Tiers should override via
-    // set_belly_offset() with their own mount.y - wheel_radius.
+    // Belly plate bottom in CG-relative Y. Default -0.39 = max-compression
+    // wheel bottom for default geometry (mount.y -0.05, wheel radius 0.34).
+    // Tiers override via set_belly_offset() with their own mount.y - radius.
     float m_belly_bottom_offset = -0.39f;
     float m_belly_thickness = 0.06f;
+    // Header default = true, but the constructor disables it (box
+    // handles belly landings via the depth threshold). Enable per-tier
+    // via set_belly_enabled() if the box's depth path isn't enough.
     bool  m_belly_enabled = true;
 
     // Reused scratch buffer for impulse accumulation (no per-frame allocs).
     std::vector<float> m_accum;
 
     // Phase A (rest probe at current pose) + Phase B (sweep + re-probe).
-    // p_stiff = true → contacts generated get `stiff = true` (belly plate).
+    // p_stiff = true marks generated contacts stiff (belly plate).
     void _probe_shape(PhysicsDirectSpaceState3D *p_space,
                       const Ref<Shape3D> &p_shape,
                       const Vector3 &p_shape_pos,
@@ -73,9 +72,9 @@ private:
                       std::vector<ChassisContact> &r_contacts,
                       bool p_stiff = false) const;
 
-    // Distance-merged insert; keeps the deepest of a merged pair.
-    // Sticky stiff flag: once a merged contact is stiff (from belly),
-    // it stays stiff even if later contacts from the box arrive.
+    // Insert with duplicate merge — keeps the deepest of a merged pair.
+    // Sticky stiff: once stiff, stays stiff when box contacts merge in.
+    // Beyond 24 contacts, new ones are silently dropped (buffer cap).
     static void _add_contact(std::vector<ChassisContact> &r_contacts,
                              const Vector3 &p_point,
                              const Vector3 &p_normal,
@@ -109,6 +108,7 @@ public:
 
     void setup(const Vector3 &p_half_extents, const Vector3 &p_local_offset);
     void setup_simple(const Vector3 &p_half_extents, const Vector3 &p_local_offset);
+    // Simple mode skips bumpers and spheres (T1/T2a). Set by setup_simple().
     bool m_is_simple = false;
 
     void query_world(RID p_space_rid, RID p_exclude_rid,

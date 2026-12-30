@@ -24,6 +24,7 @@ void DrivetrainBase::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_engine_torque"),  &DrivetrainBase::get_engine_torque);
     ClassDB::bind_method(D_METHOD("get_turbo_pressure"), &DrivetrainBase::get_turbo_pressure);
     ClassDB::bind_method(D_METHOD("get_engine_state"),   &DrivetrainBase::get_engine_state);
+    ClassDB::bind_method(D_METHOD("get_forward_gear_count"), &DrivetrainBase::get_forward_gear_count);
     ClassDB::bind_method(D_METHOD("get_wheel_torque", "index"), &DrivetrainBase::get_wheel_torque);
     // Read-only inspector exposure. Empty setter = no edit in Inspector.
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "engine_torque"), "", "get_engine_torque");
@@ -35,11 +36,13 @@ void DrivetrainBase::_bind_methods() {
 
 DrivetrainResult DrivetrainBase::step(const std::array<float, 4> &wheel_rpms,
                                        float throttle, float dt) {
+    // do_step() does the work; cache for the get_* accessors.
     m_last_result = do_step(wheel_rpms, throttle, dt);
     return m_last_result;
 }
 
 void DrivetrainBase::set_clutch(float p_clutch) {
+    if (std::isnan(p_clutch)) return;
     m_clutch = Math::clamp(p_clutch, 0.0f, 1.0f);
 }
 
@@ -75,12 +78,10 @@ void DrivetrainBase::set_layout(int p_layout) {
 
 void DrivetrainBase::set_drive_fraction(int p_index, float p_fraction) {
     if (p_index < 0 || p_index >= 4) return;
-    // Reject NaN and clamp to [0, 1]. Negative fractions would deliver
-    // negative torque (reversing the wheel); fractions > 1 exceed the
-    // configured max. Valid individual fractions don't need to sum to 1 —
-    // the drivetrain treats m_drive_fraction as a per-wheel share of
-    // total torque, so 0.25×4 (AWD), 0.5×2+0.0×2 (RWD/FWD), and 1.0 on a
-    // single wheel all produce sensible behavior.
+    // Clamp to [0, 1]. Fractions don't need to sum to 1 — the field is
+    // a per-wheel share of total torque, so 0.25×4 (AWD), 0.5×2+0×2
+    // (RWD/FWD), and 1.0 on a single wheel all behave sensibly.
+    // Negative → reverses the wheel; > 1 exceeds the configured max.
     if (std::isnan(p_fraction)) return;
     if (p_fraction < 0.0f) p_fraction = 0.0f;
     if (p_fraction > 1.0f) p_fraction = 1.0f;

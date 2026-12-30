@@ -23,12 +23,11 @@ void TireModelV4::_bind_methods() {
 
 
 void TireModelV4::set_ambient_temperature(float p_val) {
+    if (std::isnan(p_val)) return;
     m_ambient_temp = Math::clamp(p_val, -30.0f, 60.0f);
-    // We Do NOT reset m_temperature here. We let the physics integration
-    // drift it toward the new ambient naturally — that's what the
-    // cooling term is for. (Setting ambient to 50°C means "the air
-    // is hot" — the tire warms up over the next few seconds, not
-    // instantly.)
+    // Do NOT reset m_temperature. Let the cooling term drift the tire
+    // toward the new ambient over seconds. Setting ambient to 50°C
+    // means "the air is hot" — the tire warms up, it doesn't teleport.
 }
 float TireModelV4::get_ambient_temperature() const {
 	return m_ambient_temp;
@@ -39,14 +38,27 @@ float TireModelV4::get_temperature() const {
 }
 
 void TireModelV4::set_temperature(float p_val) {
+    if (std::isnan(p_val)) return;
+    // Manual override — forces the thermal state immediately.
+    // Debug / respawn / scripted-scenario use. Normal evolution goes
+    // through step() and idle_step().
     m_temperature = Math::clamp(p_val, 0.0f, 150.0f);
 }
 
 void TireModelV4::set_heating_rate(float p_val) {
+	if (!std::isfinite(p_val)) return;
+	// Non-negative — multiplier on slip power (W → °C/s). Zero means
+	// the tire never heats.
 	m_heating_rate = p_val > 0.0f ? p_val : 0.0f;
 }
 float TireModelV4::get_heating_rate() const { return m_heating_rate; }
 void TireModelV4::set_cooling_rate(float p_val) {
+	// isfinite — a NaN reaches the floor (0, tire never cools, dangerous),
+	// a ±inf passes through (inf cooling rate makes every tick snap to
+	// ambient — thermal state erased).
+	if (!std::isfinite(p_val)) return;
+	// Non-negative — multiplier on (T − ambient). Zero means the tire
+	// never cools; under sustained slip it will overheat permanently.
 	m_cooling_rate = p_val > 0.0f ? p_val : 0.0f;
 }
 float TireModelV4::get_cooling_rate() const { return m_cooling_rate; }
@@ -67,8 +79,8 @@ void TireModelV4::idle_step(float p_dt) {
 	m_temperature = Math::clamp(m_temperature - heat_lost, 0.0f, 150.0f);
 }
 void TireModelV4::reset() {
-	TireModelV3::reset(); // Clear relaxation state
-	m_temperature = m_ambient_temp; // Tire cools down to ambient
+	TireModelV3::reset(); // Clear slip relaxation state
+	m_temperature = m_ambient_temp; // Teleport thermal state to ambient
 }
 
 // 
@@ -88,9 +100,11 @@ float TireModelV4::get_grip_multiplier() const {
     } else {
         grip = 1.0f;
     }
-    // Floor at 0.3 so a cold/overheated tire still has SOME grip.
-    // Real tires don't go to zero — they degrade to "greasy" (~30-40% of peak),
-    // not to zero (or worse, negative). Silent force-reversal is the worst bug.
+    // Floor at 0.3 — a cold or overheated tire still has SOME grip.
+    // Real tires go "greasy" at 30-40% of peak, never to zero. And a
+    // negative multiplier would flip the force sign silently — pushing
+    // the car outward instead of gripping. That's the worst possible
+    // failure mode.
     return Math::clamp(grip, 0.3f, 1.0f);
 }
 // 
@@ -148,10 +162,10 @@ WheelOutput TireModelV4::step(const WheelInput &p_input) {
 
     m_temperature += heat_gained - heat_lost;
 
-    // Absolute bounds only — do NOT clamp to ambient here.
-    // Natural integration drifts temperature toward ambient via the cooling
-    // term. If ambient suddenly rises to 50°C, the tire warms over seconds
-    // (realistic) instead of teleporting to 50°C in one frame (surprising).
+    // Absolute bounds only — do NOT clamp to ambient. Natural cooling
+    // drifts the tire toward ambient over seconds. If ambient jumps to
+    // 50°C, the tire warms over a few seconds (realistic) instead of
+    // teleporting (surprising).
     m_temperature = Math::clamp(m_temperature, 0.0f, 150.0f);
 
     return output;

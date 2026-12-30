@@ -4,7 +4,7 @@
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/vector3.hpp>
-
+#include <godot_cpp/classes/time.hpp>
 #include "simulated_entity.h"
 #include "tire_model.h"
 #include "drivetrain_base.h"
@@ -21,7 +21,7 @@ using namespace godot;
 //   - Wheel angular velocities
 //   - Resistance forces (rolling + drag + low-speed damping)
 //   - Wheel spin integration helper
-//   -ABS
+//   - ABS / TCS
 // Subclasses own their orientation state (yaw scalar vs quaternion) and
 // their per-tier step() logic.
 //
@@ -47,28 +47,47 @@ protected:
 	float m_wheel_radius = 0.4f;
 	float m_wheel_inertia = 1.5f;
 
-	// Effective CG height above ground for pitch/roll moment from tire
-	// forces (T2a/T2b tiers). 0 = auto: use m_position.y (actual current
-	// CG height above ground; physically correct on this chassis).
-	// Positive value = fixed override in meters. Set to 1.4 for a bus,
-	// 2.0 for an exaggerated "matatu" tilt, 0.3 for a low sports car.
-	// T2c ignores this — it uses contact-point cross product directly.
+	// Where the weight sits above the wheels. 0 = measure it from the
+	// suspension. Set 1.4 for a bus, 2.0 for a matatu, 0.3 for a low
+	// sports car. T2c ignores this — it works from the real contact point.
+	// its now exposed to frontend.
 	float m_cg_height = 0.0f;
 
-	// Feel multipliers for tire-force-induced body motion. These scale
-	// ONLY the applied moment from tire contact forces (accel pitch,
-	// lateral roll), NOT the suspension's restoring moment. Result:
-	//   1.0 = physical (default)
-	//   2.0 = doubled pitch/roll response (matatu twerk)
-	//   0.5 = muted, heavy-vehicle feel
-	// T2a/T2b only. T2c uses real inertia tensor; tuning handled there
-	// by mass/inertia geometry.
+	// Scale only the applied tire moment — suspension restoring moment
+	// stays physical. 1.0 = real, 2.0 = double (matatu twerk), 0.5 =
+	// muted heavy-vehicle feel. T2a/T2b only; T2c tunes via inertia.
 	float m_pitch_feel_multiplier = 1.0f;
-	float m_roll_feel_multiplier = 1.0f; 
+	float m_roll_feel_multiplier = 1.0f;
 
 	float m_suspension_travel = 0.3f;
 
-	
+	// Frequency measurement (for stress testing). Tiers call _record_tick()
+	// at the start of step(); get_measured_hz() returns the average tick
+	// rate over the last ~1-second window.
+	double m_measure_start_usec = 0;
+	int    m_tick_count = 0;
+	float  m_measured_hz = 0.0f;
+
+    	void _record_tick() {
+		m_tick_count++;
+		double now = ::godot::Time::get_singleton()->get_ticks_usec();
+		if (m_measure_start_usec == 0.0) { m_measure_start_usec = now; return; }
+		double elapsed = now - m_measure_start_usec;
+		// Ghost transitions remove the body from the scheduler for
+		// potentially many seconds. On re-add, `elapsed` would be huge
+		// and `tick_count` tiny → measured_hz ≈ 0. Detect gaps > 2 s
+		// and reset the window silently.
+		if (elapsed > 2000000.0) {
+			m_tick_count = 0;
+			m_measure_start_usec = now;
+			return;
+		}
+		if (elapsed >= 1000000.0) {
+			m_measured_hz = m_tick_count / (float)(elapsed * 1e-6);
+			m_tick_count = 0;
+			m_measure_start_usec = now;
+		}
+	} 	
     Vector3 m_suspension_mounts[4] = {
         Vector3(1.3f, -0.1f, -0.8f), // FL
         Vector3(1.3f, -0.1f, 0.8f),  // FR
@@ -76,37 +95,31 @@ protected:
         Vector3(-1.3f, -0.1f, 0.8f)  // RR
 	};
 	// Tuning parameters
-	float m_brake_bias = 0.6f; // Fraction to FRONT axle (0.6 = 60% front, 40% rear)
-	int m_drive_layout = 0; // 0 =awd 1 RWD , 2 = FWD
-	float m_base_friction = 1.1f; // Tire grip(1.0 = dry)
+	float m_brake_bias = 0.6f;    // Fraction to front axle. 0.6 = 60/40.
+	int m_drive_layout = 0;       // 0 = AWD, 1 = RWD, 2 = FWD
+	float m_base_friction = 1.1f; // Tire grip. 1.0 = dry asphalt.
     
 	// Stores the last output from each tire for telemetry/visuals
 	WheelOutput m_wheel_outputs[4];
 
-	//physics space RID, used for suspentsion raycast
+	// Physics space + chassis RIDs, used for suspension raycasts.
 	RID m_space_rid;
 	RID m_chassis_rid;
 
 	// Yaw inertia (kg·m²). Used by scalar-yaw tiers (T1, T2a, T2b).
-	// Default 3000 matches an ~800 kg car with the default 2.6 m wheelbase.
-	// Call update_derived_inertias() after changing mass or wheelbase —
-	// the formula (0.15 * m * L²) tracks real cars across sizes:
-	//   800 kg, 2.6 m → 811  (default, close to 3000 scale)
-	//   1200 kg, 2.8 m → 1411 (sedan)
-	//   12000 kg, 6.0 m → 64800 (bus)
-	// The thin-rod formula (m*L²/12) underestimates by 4-5x because mass
-	// concentrates near the center; 0.15 is the empirical car factor.
+	// update_derived_inertias() recomputes it from mass × wheelbase²:
+	//   800 kg, 2.6 m → 2974     (default)
+	//   1200 kg, 2.8 m → 5174    (sedan)
+	//   12000 kg, 6.0 m → 237600 (bus)
+	// The coefficient (0.55) is roughly 2.5× the physical car value —
+	// game inertia is oversized for stability with the tire models.
+	// That's how you avoid bugs with personalties.
 	float m_yaw_inertia = 3000.0f;
 
 	// Recompute derived inertias from mass and geometry. Call from
-	// set_mass() and set_wheel_base() after those values change.
-	// Base version updates m_yaw_inertia (scalar-yaw tiers).
-	// T2c overrides to also update m_inertia (full 6-DOF tensor).
+	// set_mass() and set_wheel_base() after they change.
+	// Base: m_yaw_inertia. T2c overrides for the full 6-DOF tensor.
 	virtual void update_derived_inertias() {
-		// Coefficient calibrated to reproduce the hand-tuned 3000 kg·m²
-		// at the reference config (800 kg, 2.6 m wheelbase). The tuned
-		// value is deliberately ~2.5x the physical sedan value (0.22) —
-		// game inertia is oversized for stability with the tire models.
 		m_yaw_inertia = 0.55f * m_mass * m_wheel_base * m_wheel_base;
 	}
 
@@ -122,19 +135,18 @@ protected:
 	float m_brake_input = 0.0f;
 	float m_steer_input = 0.0f;
 
-	// Handbrake: strong rear-only brake. Used for launch staging (hold car
-	// still while engine revs) and drift initiation. Independent of the
-	// service brake so it can hold when service brake torque isn't enough
-	// for the launch torque (e.g. boosted RWD).
+	// Handbrake: rear-only brake, separate from the service brake. Used
+	// for launch staging (hold while engine revs) and drift initiation.
 	float m_handbrake_input = 0.0f;
-	// Total handbrake torque per rear axle (split across 2 wheels in 4-wheel
-	// tiers via *0.5f, applied whole to bicycle rear in T2a). 12000 Nm is
-	// enough to hold a boosted RWD launch (~4000 Nm per wheel drive torque).
+	// Torque at the rear axle. Split across the two rear wheels in
+	// 4-wheel tiers, applied whole to the bicycle rear in T2a.
+	// 12000 holds a boosted RWD launch (~4000 Nm/wheel drive torque).
+	// 12000 is not enough though, try 35000 in frontend.
 	float m_max_handbrake_torque = 12000.0f;
 
 	// --- Limits ---
-	// Wheel-side torque. What DrivetrainSimple returns directly, no gearbox.
-    // 
+	// Wheel-side torque. No gearbox in this tier — DrivetrainSimple
+	// returns this value directly.
 	float m_max_engine_torque = 2000.0f;
 	float m_max_brake_torque = 6000.0f;
 	float m_max_steer_angle = 0.25f;
@@ -143,11 +155,8 @@ protected:
 	bool m_abs_enabled = true;
 	bool m_tcs_enabled = true;
 	float m_abs_slip_threshold = 0.10f; // Slip ratio at which ABS kicks in
-	// Raised from 0.10 → 0.15. Peak grip for V2 tires is around 0.12-0.15,
-	// so threshold 0.10 was firing TCS before the tire reached peak —
-	// keeping slip permanently below optimal and forcing the hunt cycle
-	// to engage on every throttle application. 0.15 lets the tire reach
-	// peak grip, then TCS catches any excursion past it.
+	// Slip ratio at which TCS kicks in. Peak grip sits around 0.12–0.15,
+	// so 0.15 means: let the tire reach peak, then catch it on the way down.
 	float m_tcs_slip_threshold = 0.15f; 
 
 	static void _bind_methods();
@@ -188,6 +197,7 @@ public:
     float get_engine_torque() const;
     float get_turbo_pressure() const;
     int   get_engine_state() const;
+	float get_measured_hz() const { return m_measured_hz; }
 
 	// Driver inputs
 	void set_throttle(float p_val);
@@ -217,11 +227,9 @@ public:
 	void set_mass(float p_mass);
 	float get_mass() const;
 
-	// Maximum engine/wheel torque. Used directly by T2a/T2b/T2c/T3 as
-	// wheel-side torque. For T1, the installed DrivetrainSimple has its
-	// own m_max_wheel_torque — call set_max_wheel_torque() on the
-	// drivetrain separately to keep them matched. Both setters exist
-	// deliberately to avoid hidden coupling between body and drivetrain.
+	// Maximum wheel-side torque. Used directly by T2a/T2b/T2c/T3.
+	// T1's DrivetrainSimple has its own m_max_wheel_torque — set both
+	// to keep them matched. Deliberately separate (no hidden coupling).
 	void set_max_engine_torque(float p_val);
 	float get_max_engine_torque() const;
 
@@ -270,31 +278,18 @@ public:
 	void set_tcs_slip_threshold(float p_val) { m_tcs_slip_threshold = Math::clamp(p_val, 0.05f, 0.9f); }
 	float get_tcs_slip_threshold() const { return m_tcs_slip_threshold; }
 
-	// --- Exposing dimensions to frontend --
-	void set_wheel_base(float p_val) {
-		//
-		// Reject NaN — would propagate into m_cg_to_rear, then into load
-		// split, weight transfer, and geometry offsets; every physics step
-		// downstream would be wrong.
-		if (std::isnan(p_val)) return;
-		// Enforce the same 0.5 m minimum used by set_cg_to_front. Without
-		// this, a wheelbase shorter than cg_to_front + 0.5 produces a
-		// negative m_cg_to_rear (rear arm behind the CG) — physically
-		// impossible and produces negative load split downstream.
-		m_wheel_base = p_val > 0.5f ? p_val : 0.5f;
-		//
-		// Re-clamp cg_to_front to the (possibly smaller) wheelbase. The
-		// only way cg_to_front can be out of range after this is if
-		// set_wheel_base was called with a value smaller than the current
-		// cg_to_front + 0.5 — a real frontend scenario met before(shrinking the car).
-		if (m_cg_to_front < 0.5f) m_cg_to_front = 0.5f;
-		if (m_cg_to_front > m_wheel_base - 0.5f) m_cg_to_front = m_wheel_base - 0.5f;
-		//
-		// Recompute rear CG so the order of set_wheel_base / set_cg_to_front
-		// doesn't matter. Without this, calling set_cg_to_front before
-		// set_wheel_base leaves m_cg_to_rear computed from the old wheelbase.
-		m_cg_to_rear = m_wheel_base - m_cg_to_front;
-		update_derived_inertias();
+    void set_wheel_base(float p_val) {
+	if (std::isnan(p_val)) return;
+	m_wheel_base = std::max(p_val, 0.5f);
+
+	// CG can't sit closer than 0.5 m to either axle. Shrinking the
+	// wheelbase can push it out — pull it back in.
+	m_cg_to_front = Math::clamp(m_cg_to_front, 0.5f, m_wheel_base - 0.5f);
+
+	// Rear arm is derived. Recompute so call order (wheelbase first,
+	// CG first) doesn't matter.
+	m_cg_to_rear = m_wheel_base - m_cg_to_front;
+	update_derived_inertias();
 	}
 	float get_wheel_base() const { return m_wheel_base; }
 	

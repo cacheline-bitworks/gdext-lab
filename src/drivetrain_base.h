@@ -23,9 +23,11 @@ class DrivetrainBase : public RefCounted {
     GDCLASS(DrivetrainBase, RefCounted)
 
 protected:
+    // Per-wheel share of engine torque. 0.25 × 4 = AWD (default).
+    // set_layout() overwrites these for RWD/FWD.
     float m_drive_fraction[4] = {0.25f, 0.25f, 0.25f, 0.25f};
-    int   m_gear   = 1;
-    float m_clutch = 1.0f;
+    int   m_gear   = 1;    // 1 = first gear (implementations vary: some use 0 for R, -1 for P)
+    float m_clutch = 1.0f; // 0 = disengaged, 1 = fully engaged
 
     DrivetrainResult m_last_result{};
     virtual DrivetrainResult do_step(const std::array<float, 4> &wheel_rpms,
@@ -36,6 +38,9 @@ protected:
 public:
     DrivetrainBase() = default;
     ~DrivetrainBase() override = default;
+    // Wraps do_step() and caches the result into m_last_result. The
+    // accessors below (get_engine_rpm, get_wheel_torque, …) read from
+    // that cache so they're O(1) without re-running the sim.
     DrivetrainResult step(const std::array<float, 4> &wheel_rpms,
             float throttle, float dt);
 
@@ -48,6 +53,13 @@ public:
 
     virtual void set_clutch(float p_clutch);
     float get_clutch() const { return m_clutch; }
+
+    // Number of usable forward gears. 0 = no gearbox (Simple tier), N = N-speed.
+	// The shift controller asks this instead of hardcoding 6 — so a 5-speed
+	// car can't shift into a ratio-0 6th and stall. Yeah, we learned that one
+	// the hard way (four separate hardcoded `MaxGear = 6` lines between the
+	// player path and the AI path).
+	virtual int get_forward_gear_count() const { return 0; }
 
     // --- Launch control capability ---
     // DrivetrainMid overrides this. Other tiers return false so T2a/T2c

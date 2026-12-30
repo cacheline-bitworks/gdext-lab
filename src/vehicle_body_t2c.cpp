@@ -38,10 +38,15 @@ VehicleBodyT2c::VehicleBodyT2c() {
 	// One cached ray query per corner.
 	for (int i = 0; i < 4; i++) {
 		m_ray_queries[i].instantiate();
-		m_ray_queries[i]->set_collision_mask(1 | 2); // Layer 1 (Walls) + Layer 2 (Ramps)
+		m_ray_queries[i]->set_collision_mask(1 | 2); // Layer 1 = track, Layer 2 = ramps
 		m_ray_queries[i]->set_collide_with_bodies(true);
 		m_ray_queries[i]->set_collide_with_areas(false);
 	}
+
+	// Start at zero compression. wheel_bottom = mount.y - radius puts
+	// the CG at wheel_radius + travel - mount.y. Without this the CG
+	// sits at y=0 → every ray hits above the mount → max compression on
+	// the first tick → 4 G upward launch.
 	m_position.y = m_wheel_radius + m_suspension_travel - m_suspension_mounts[0].y;
 }
 
@@ -99,6 +104,17 @@ void VehicleBodyT2c::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_found", "index"), &VehicleBodyT2c::get_dbg_ray_found);
 	ClassDB::bind_method(D_METHOD("get_physics_dt"), &VehicleBodyT2c::get_physics_dt);
 
+	ClassDB::bind_method(D_METHOD("set_suspension_front", "spring_rate", "damper_bump", "damper_rebound"),
+	&VehicleBodyT2c::set_suspension_front);
+	ClassDB::bind_method(D_METHOD("set_suspension_rear", "spring_rate", "damper_bump", "damper_rebound"),
+	&VehicleBodyT2c::set_suspension_rear);
+	ClassDB::bind_method(D_METHOD("get_spring_rate_front"), &VehicleBodyT2c::get_spring_rate_front);
+	ClassDB::bind_method(D_METHOD("get_spring_rate_rear"), &VehicleBodyT2c::get_spring_rate_rear);
+	ClassDB::bind_method(D_METHOD("get_damper_bump_front"), &VehicleBodyT2c::get_damper_bump_front);
+	ClassDB::bind_method(D_METHOD("get_damper_rebound_front"), &VehicleBodyT2c::get_damper_rebound_front);
+	ClassDB::bind_method(D_METHOD("get_damper_bump_rear"), &VehicleBodyT2c::get_damper_bump_rear);
+	ClassDB::bind_method(D_METHOD("get_damper_rebound_rear"), &VehicleBodyT2c::get_damper_rebound_rear);
+
 }
 
 // 
@@ -114,6 +130,26 @@ float VehicleBodyT2c::get_yaw() const {
 	Vector3 forward_body(1, 0, 0);
 	Vector3 forward_world = m_orientation.xform(forward_body);
 	return std::atan2(-forward_world.z, forward_world.x);
+}
+
+void VehicleBodyT2c::set_suspension_front(float p_sr, float p_db, float p_dr) {
+	if (std::isnan(p_sr) || std::isnan(p_db) || std::isnan(p_dr)) return;
+	m_front_left.spring_rate     = std::max(1.0f, p_sr);
+	m_front_right.spring_rate    = std::max(1.0f, p_sr);
+	m_front_left.damper_bump     = std::max(0.0f, p_db);
+	m_front_right.damper_bump    = std::max(0.0f, p_db);
+	m_front_left.damper_rebound  = std::max(0.0f, p_dr);
+	m_front_right.damper_rebound = std::max(0.0f, p_dr);
+}
+
+void VehicleBodyT2c::set_suspension_rear(float p_sr, float p_db, float p_dr) {
+	if (std::isnan(p_sr) || std::isnan(p_db) || std::isnan(p_dr)) return;
+	m_rear_left.spring_rate     = std::max(1.0f, p_sr);
+	m_rear_right.spring_rate    = std::max(1.0f, p_sr);
+	m_rear_left.damper_bump     = std::max(0.0f, p_db);
+	m_rear_right.damper_bump    = std::max(0.0f, p_db);
+	m_rear_left.damper_rebound  = std::max(0.0f, p_dr);
+	m_rear_right.damper_rebound = std::max(0.0f, p_dr);
 }
 
 float VehicleBodyT2c::get_pitch() const {
@@ -140,9 +176,8 @@ float VehicleBodyT2c::get_frontal_area() const { return m_frontal_area; }
 
 
 
-// 
-// 
-// Corner helper
+// Corner position helper — declared but not called anywhere in T2c
+// (T2c's corners are computed inline). Kept for potential subclass use.
 static Vector3 get_body_corner(int idx, float cg_front, float cg_rear,
         float track_width, float eq_height) {
     switch (idx) {
@@ -153,6 +188,8 @@ static Vector3 get_body_corner(int idx, float cg_front, float cg_rear,
     }
 }
 float VehicleBodyT2c::get_corner_compression(int p_index) const {
+	// m_corner_compressions is the value measured by PASS 1's raycast,
+	// not the kinematically-evolved m_comp_state. T2b returns the latter.
 	if (p_index >= 0 && p_index < 4) return m_corner_compressions[p_index];
 	return 0.0f;
 }
@@ -220,20 +257,21 @@ float VehicleBodyT2c::get_chassis_friction() const {
 // The physics step
 // 
 void VehicleBodyT2c::step(double p_delta) {
+	_record_tick();
 	const float dt = (float)p_delta;
 	if (dt <= 0.0f) return;
 	m_last_dt = dt;
 
 	// Refresh derived inertias every step. Cheap (6 multiplies), and
-	// immune to setter call order — the frontend sets mounts/track AFTER
-	// set_wheel_base, which is what used to trigger this.
+	// immune to setter order — the frontend sets mounts and track AFTER
+	// set_wheel_base, so any call-order-dependent refresh would be stale.
 	update_derived_inertias();
-    // --- NEAR-REST REGIME --
-	// Below 5 km/h (1.4 m/s) with no throttle (or fully stopped), fade all
-	// dynamic forces to zero. This eliminates tire-model jitter, damper
-	// flip-flop at zero crossing, and phantom steering forces from the
-	// slip-angle formula's epsilon denominator. Spring forces stay active
-	// so the car remains supported on its suspension.
+	// --- NEAR-REST REGIME --
+	// Below ~1.4 m/s (5 km/h) while coasting, fade tire forces to zero.
+	// Otherwise: residual wheel omega and yaw_rate inject phantom slip at
+	// idle — the tire model's slip denominator is SLIP_EPSILON and any
+	// contact-patch noise reads as slip. Spring forces stay active, so
+	// the car stays supported on its suspension.
 	const float h_speed = std::sqrt(m_velocity.x * m_velocity.x + m_velocity.z * m_velocity.z);
 	const bool coasting = (m_throttle < 0.01f && (m_brake_input < 0.01f || h_speed < 0.1f));
 	const float rest_blend = coasting ? Math::clamp(h_speed / 1.4f, 0.0f, 1.0f) : 1.0f;
@@ -270,7 +308,10 @@ void VehicleBodyT2c::step(double p_delta) {
 		downforce_rear = total_downforce * (1.0f - m_aero_balance);
 	}
 
-	// --- Steering (once per tick; rest-blended) --
+	// --- Steering (once per tick; rest-blended) ---
+	// rest_blend * the whole steer angle — at walking pace the wheels
+	// don't turn full-lock just because input is on. Same blend as the
+	// tire forces.
 	const float steer_angle = m_steer_input * m_max_steer_angle;
 	float corner_steer[4];
 	for (int i = 0; i < 4; i++) {
@@ -327,6 +368,16 @@ void VehicleBodyT2c::step(double p_delta) {
 	};
 	CornerContact cc[4];
 
+	// Clear landing cap every tick — it's a one-tick budget that the
+	// substep loop reads. Without this reset, the cap persists after
+	// touchdown: gentle landings (v_close = 3.0, cap ~1875 N < static
+	// corner load 1962 N) leave the car permanently sagging ~1.6 mm,
+	// and harder landings leave the corner capped on bump forces for
+	// the rest of the session.
+	for (int i = 0; i < 4; i++) {
+		m_landing_cap[i] = 0.0f;
+	}
+
 	for (int i = 0; i < 4; i++) {
 		const Vector3 body_c = m_suspension_mounts[i];
 		const float axle_x = (i < 2) ? m_cg_to_front : -m_cg_to_rear;
@@ -382,11 +433,9 @@ void VehicleBodyT2c::step(double p_delta) {
 				if (hit.size() > 0) {
 					Vector3 hit_normal = ((Vector3)hit["normal"]).normalized();
 					
-				// SLOPE LIMIT (cos 84 deg): Reject only true vertical walls.
-				// This allows the raycast to climb steep ramps (up to 84 degrees) 
-				// and do the heavy lifting before the chassis has to intervene.
-				// although it doesn't seems to be working as intended
-				//
+				// 0.1 = cos(84°) — accept any surface except a near-vertical
+				// wall. Very steep ramps (~84°) still register, so the
+				// raycast can climb them before the chassis box intervenes.
 				if (hit_normal.dot(Vector3(0.0f, 1.0f, 0.0f)) >= 0.1f) {
 						Vector3 hit_pos = hit["position"];
 						
@@ -462,16 +511,15 @@ void VehicleBodyT2c::step(double p_delta) {
 	const Vector3 car_up = m_orientation.xform(Vector3(0, 1, 0));
 	const bool is_flipped = car_up.y < 0.0f;
 
-	// --- FIXED-RATE SUBSTEPS --
-	// Suspension natural frequency is ~15.8 rad/s (mass-invariant thanks
-	// to the spring scaling). Semi-implicit Euler needs w*dt < 2, so the
-	// scheduler's 5 Hz LOD floor was UNSTABLE (w*dt = 3.2 — growing
-	// oscillation). Substepping the INTEGRATOR at up to 240 Hz makes T2c
-	// stable at any scheduler frequency; the cast in PASS 1 still runs once
-	// per tick (measurement rate), which is all it needs. Cap of 8 bounds
-	// cost: worst case (dt = 0.2 s) still gives 40 Hz, w*dt = 0.4 — stable.
-	// round(), not ceil(): float(1/60)*240 = 4.0000002, ceil gives 5
-	// substeps (300 Hz) instead of intended 4 (240 Hz). round gives 4.
+	// --- FIXED-RATE SUBSTEPS ---
+	// Spring natural frequency ~15.8 rad/s (mass-invariant). Explicit
+	// Euler is stable only for w·dt < 2, so the scheduler's 5 Hz LOD
+	// floor (w·dt = 3.2) oscillates. Substepping the integrator at
+	// 240 Hz makes T2c stable at any scheduler rate. Cap at 8 bounds
+	// cost: dt = 0.2 s still gives 40 Hz, w·dt = 0.4 — stable.
+	//
+	// round(), not ceil(): 1/60 × 240 = 4.0000002, ceil gives 5
+	// (300 Hz) instead of the intended 4 (240 Hz).
 	int sub_count = (int)std::round(dt * 240.0f);
 	sub_count = Math::clamp(sub_count, 1, 8);
 	const float sub_dt = dt / (float)sub_count;
@@ -484,6 +532,14 @@ void VehicleBodyT2c::step(double p_delta) {
 
 		const Vector3 omega_world = m_orientation.xform(m_angular_velocity);
 		const Vector3 local_down = m_orientation.xform(Vector3(0.0f, -1.0f, 0.0f));
+
+		// Snapshot compression at substep start so extra_corner_force
+		// (ARB) sees consistent values for both sides of each axle.
+		// Without this, the in-loop Gauss-Seidel update makes the second
+		// corner read its opposite's post-update value — asymmetric ARB,
+		// net vertical force on the axle (should be pure roll).
+		float comp_snapshot[4];
+		for (int i = 0; i < 4; i++) comp_snapshot[i] = m_comp_state[i];
 
 		for (int i = 0; i < 4; i++) {
 			const Vector3 body_c = m_suspension_mounts[i];
@@ -502,7 +558,7 @@ void VehicleBodyT2c::step(double p_delta) {
 			float corner_downforce = 0.0f;
 			if (cc[i].on_ground && !is_flipped) {
 				const float k = configs[i]->spring_rate * spring_scale;
-				const float comp = m_comp_state[i];
+				const float comp = comp_snapshot[i];
 
 				float F = k * comp; // static equilibrium lives in comp itself
 
@@ -522,17 +578,19 @@ void VehicleBodyT2c::step(double p_delta) {
                 // CORRECTED SIGN: damper adds force when compressing, subtracts when extending.
                 F += max_damper_force * std::tanh((c * rate) / max_damper_force);
 
-				F += extra_corner_force(i, comp, m_comp_state[opposite]);
+				F += extra_corner_force(i, comp, comp_snapshot[opposite]);
 
-				// Ceiling 8x -> 12x, but unreachable behind the progressive
-				// stop — a runaway guard, not a wall.
+				// 12× static load ceiling. Unreachable in practice — the
+				// progressive bump stop takes over well before. Runaway
+				// guard only.
 				F = Math::clamp(F, 0.0f, static_corner_load[i] * 12.0f);
 
-				// Slew limit: dF/dt bounded at 25% of ceiling per 240 Hz
-				// substep. THE global anti-explosion device: no cast
-				// degeneracy, normal flip, or lip hit can inject force
-				// faster than this, regardless of what PASS 1 reports.
-				const float slew = 0.25f * static_corner_load[i] * 12.0f * (sub_dt * 240.0f);
+				// Slew limit: 25% of ceiling per TICK, divided across
+				// substeps so tick rate doesn't change the effective rate.
+				// (The old `sub_dt * 240.0f` gave ~1.0 for any tick rate,
+				// so at 60 Hz the total per-tick slew was 4 substeps ×
+				// 0.25 = 100% of ceiling — no protection at all.)
+				const float slew = 0.25f * static_corner_load[i] * 12.0f / (float)sub_count;
 				F = Math::clamp(F, m_prev_susp_force[i] - slew, m_prev_susp_force[i] + slew);
 				m_prev_susp_force[i] = F;
 
@@ -591,11 +649,10 @@ void VehicleBodyT2c::step(double p_delta) {
 			float prev_slip = m_wheel_outputs[i].slip_ratio;
 			if (contact_vel_body.x < 0.0f) prev_slip = -prev_slip;
 
-			// Gain 15 (was 5). See comment below on equilibrium slip —
-			// at gain 5 the TCS equilibrium sat at slip ~0.30 (past
-			// peak grip). At gain 15 it sits near ~0.19, much closer to
-			// peak. Higher gain = tighter tracking of target slip, but
-			// too high oscillates. 15 is a reasonable AI-tier compromise.
+			// TCS gain. Equilibrium slip ≈ threshold + 1/gain — at 5 the
+			// equilibrium sat at ~0.30 (past peak), at 15 it's ~0.19
+			// (near peak). Higher gains track tighter but oscillate.
+			// 15 is a reasonable compromise.
 			constexpr float TCS_GAIN = 15.0f;
 			constexpr float ABS_GAIN = 15.0f;
 
@@ -656,8 +713,9 @@ void VehicleBodyT2c::step(double p_delta) {
 			total_force_world += tire_force_world;
 			total_torque_world += r_contact.cross(tire_force_world);
 
-			// Self-aligning torque (moment_z) as a couple about body-up.
-			// Every tier previously computed it and dropped it.
+			// Self-aligning torque — a couple about body-up. Applied as a
+			// pure torque (no lever arm) since moment_z is already
+			// referenced to the contact patch.
 			total_torque_world += m_orientation.xform(Vector3(0.0f, tire_out.moment_z, 0.0f));
 
 			// Evolve the compression state kinematically (Bullet-style):
@@ -683,7 +741,10 @@ void VehicleBodyT2c::step(double p_delta) {
 
 		// --- Angular integration (per substep) --
 		const Vector3 torque_body_raw = m_orientation.inverse().xform(total_torque_world);
-		const float yaw_damping = -m_angular_velocity.y * 300.0f;
+		// Mass-scaled yaw damping (matches T2b). m_inertia.y scales
+		// with mass, so the damping coefficient must too, or damping
+		// ratio falls ~2.5× on a 5000 kg bus → underdamped yaw, wobble.
+		const float yaw_damping = -m_angular_velocity.y * 300.0f * (m_mass / 800.0f);
 		const Vector3 damping_torque(0.0f, yaw_damping, 0.0f);
 		const Vector3 torque_body = torque_body_raw + damping_torque;
 
@@ -710,22 +771,18 @@ void VehicleBodyT2c::step(double p_delta) {
 			m_orientation = (m_orientation * dq).normalized();
 		}
 
-		// --- Wheel spin is integrated inside the corner loop above,
-		// using TCS/ABS-modulated torques. DO NOT integrate again here.
-		// The previous version had a second integration with RAW
-		// drive_per_wheel[i] / brake_per_wheel[i], which overwrote the
-		// TCS/ABS effect. On RWD and FWD this produced perpetual wheelspin
-		// (TCS fired but the second integration restored full torque),
-		// making those layouts unable to launch while AWD masked the bug
-		// because all four wheels had grip margin. Also, the airborne
-		// omega decay was applied twice per substep, doubling its rate
+		// Wheel spin integrates inside the corner loop above (TCS/ABS
+		// already applied to mod_drive_torque / mod_brake_torque). Do
+		// NOT integrate again here — a raw-torque second pass overwrites
+		// the TCS cut and hides on AWD (where all four wheels have grip)
+		// while RWD/FWD spin perpetually.
 	}
 
-	// --- Positional correction: ONCE per frame, never per substep --
+	// --- Positional correction: ONCE per frame, never per substep ---
+	// 0.5 m max push — a ramp sinking needs more than 5 cm to clear,
+	// and 50 cm guarantees the pop-out in one frame instead of the
+	// physics engine fighting it frame by frame.
 	if (!m_frame_contacts.empty()) {
-		// Increased max push from 0.05f to 0.5f. If we hit a ramp hard and sink in,
-		// 5cm isn't enough to dig us out. 50cm guarantees we pop out instantly 
-		// without waiting for the physics engine to fight it frame by frame.
 		m_chassis_collider->apply_positional_correction(
 			m_frame_contacts, m_position, 0.2f, 0.01f, 0.5f
 		);
@@ -733,7 +790,9 @@ void VehicleBodyT2c::step(double p_delta) {
 
 	apply_resistance(dt);
 
-	// Post-integration low-speed snap (unchanged semantics).
+	// Post-integration low-speed snap. Same condition as the near-rest
+	// regime above (coasting + h_speed < 0.1). Brings the car to a hard
+	// stop instead of creeping under anti-creep damping.
 	if (coasting && h_speed < 0.1f) {
 		m_velocity.x = 0.0f;
 		m_velocity.z = 0.0f;
@@ -752,6 +811,12 @@ void VehicleBodyT2c::step(double p_delta) {
 		for (int i = 0; i < 4; i++) {
 			m_omega[i] = 0.0f;
 		}
+	}
+
+	// Upper bound — see T1 for rationale.
+	if (m_position.y > 1000.0f) {
+		m_position.y = -m_suspension_mounts[0].y + m_wheel_radius + max_travel;
+		m_velocity.y = 0.0f;
 	}
 }
 
@@ -777,12 +842,16 @@ Vector3 VehicleBodyT2c::get_wheel_world_position(int p_index) const {
 	if (p_index >= 0 && p_index < 4) return m_wheel_world_positions[p_index];
 	return Vector3(0,0,0);
 }
-
-// Just in case these were also cut off:
-void VehicleBodyT2c::reset() {
+ void VehicleBodyT2c::reset() {
 	VehicleBody::reset();
 	m_angular_velocity = Vector3(0.0f, 0.0f, 0.0f);
 	m_orientation = Quaternion();
+	// Restore CG height to equilibrium — matches the constructor's
+	// launch position. Without this, reset leaves m_position.y at
+	// whatever it was when reset was called (may be mid-air or
+	// underground). If the frontend sets position explicitly after
+	// reset, this is redundant; if not, this is required.
+	m_position.y = m_wheel_radius + m_suspension_travel - m_suspension_mounts[0].y;
 
 	for (int i = 0; i < 4; i++) {
 		m_comp_state[i] = 0.0f;

@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="EnginePreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://EnginePreset.cs" id="1_b3nre"]
+
+[resource]
+script = ExtResource("1_b3nre")
+UsePhenomenologicalEngine = true
+EngineMaxTorque = 400.0
+EngineIdleRpm = 800.0
+EngineRedlineRpm = 8000.0
+EngineFrictionBase = 15.0
+EngineFrictionCoeff = 0.08
+EngineRedlineRecover = 7700.0
+TorquePeakRpm = 3680.0
+TorqueIdleMult = 0.7
+TorqueRedlineMult = 0.6
+OverrunEnterRpm = 1500.0
+OverrunExitRpm = 1200.0

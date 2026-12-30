@@ -47,12 +47,33 @@ ClassDB::bind_method(D_METHOD("get_max_turbo_rpm"), &EnginePhenomenological::get
 
     ClassDB::bind_method(D_METHOD("get_turbo_rpm"), &EnginePhenomenological::get_turbo_rpm);
 
+    // Overrun hysteresis
+    ClassDB::bind_method(D_METHOD("set_overrun_enter_rpm", "rpm"), &EnginePhenomenological::set_overrun_enter_rpm);
+    ClassDB::bind_method(D_METHOD("get_overrun_enter_rpm"), &EnginePhenomenological::get_overrun_enter_rpm);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "overrun_enter_rpm"), "set_overrun_enter_rpm", "get_overrun_enter_rpm");
 
+    ClassDB::bind_method(D_METHOD("set_overrun_exit_rpm", "rpm"), &EnginePhenomenological::set_overrun_exit_rpm);
+    ClassDB::bind_method(D_METHOD("get_overrun_exit_rpm"), &EnginePhenomenological::get_overrun_exit_rpm);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "overrun_exit_rpm"), "set_overrun_exit_rpm", "get_overrun_exit_rpm");
+
+    // Torque curve shape
+    ClassDB::bind_method(D_METHOD("set_torque_peak_rpm", "rpm"), &EnginePhenomenological::set_torque_peak_rpm);
+    ClassDB::bind_method(D_METHOD("get_torque_peak_rpm"), &EnginePhenomenological::get_torque_peak_rpm);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "torque_peak_rpm"), "set_torque_peak_rpm", "get_torque_peak_rpm");
+
+    ClassDB::bind_method(D_METHOD("set_torque_idle_mult", "mult"), &EnginePhenomenological::set_torque_idle_mult);
+    ClassDB::bind_method(D_METHOD("get_torque_idle_mult"), &EnginePhenomenological::get_torque_idle_mult);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "torque_idle_mult"), "set_torque_idle_mult", "get_torque_idle_mult");
+
+    ClassDB::bind_method(D_METHOD("set_torque_redline_mult", "mult"), &EnginePhenomenological::set_torque_redline_mult);
+    ClassDB::bind_method(D_METHOD("get_torque_redline_mult"), &EnginePhenomenological::get_torque_redline_mult);
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "torque_redline_mult"), "set_torque_redline_mult", "get_torque_redline_mult");
 }
 
 void EnginePhenomenological::set_max_torque(float p_val) {
+    // Floor at 0. NaN falls through (NaN > 0 is false) → 0 — a dead
+    // engine, but not NaN. No upper cap (same policy as EngineSimple).
     m_max_torque = p_val > 0.0f ? p_val : 0.0f;
-
 }
 
 float EnginePhenomenological::get_max_torque() const {
@@ -60,18 +81,42 @@ float EnginePhenomenological::get_max_torque() const {
 }
 
 void EnginePhenomenological::set_idle_rpm(float p_val) {
-    m_idle_rpm = p_val > 0.0f ? p_val : 1.0f;
+    if (std::isnan(p_val)) return;
+    // Enforce idle < redline. Without this, idle=9000 redline=8000 makes
+    // CLAMP(rpm, 9000, 8000) return 9000 always, span goes negative,
+    // and p_rpm >= m_redline_rpm is true → permanent RevLimitCut.
+    const float max_idle = m_redline_rpm - 1.0f;
+    if (p_val > max_idle) p_val = max_idle;
+    if (p_val < 1.0f) p_val = 1.0f;
+    m_idle_rpm = p_val;
+
+    // Re-clamp downstream windows to the new idle.
+    if (m_redline_recover_rpm < m_idle_rpm + 1.0f) {
+        m_redline_recover_rpm = m_idle_rpm + 1.0f;
+    }
+    if (m_overrun_enter_rpm < m_idle_rpm + 100.0f) {
+        m_overrun_enter_rpm = m_idle_rpm + 100.0f;
+    }
+    if (m_overrun_exit_rpm < m_idle_rpm) {
+        m_overrun_exit_rpm = m_idle_rpm;
+    }
 }
 float EnginePhenomenological::get_idle_rpm() const {
     return m_idle_rpm;
 }
 void EnginePhenomenological::set_redline_rpm(float p_val) {
+    if (std::isnan(p_val)) return;
     m_redline_rpm = (p_val > m_idle_rpm + 1.0f) ? p_val : (m_idle_rpm + 1.0f);
-    // Keep recover within the new redline. Otherwise the limiter's exit
-    // threshold sits above its entry threshold and the state machine
-    // deadlocks in RevLimitCut.
+
+    // Keep recover within the new redline. Floor at idle + 1 — if
+    // redline drops below idle + 101, `redline - 100` would put recover
+    // *below* idle, and `p_rpm < recover` would be false at every
+    // clamped rpm (which is always >= idle) → RevLimitCut deadlock.
     if (m_redline_recover_rpm > m_redline_rpm - 100.0f) {
         m_redline_recover_rpm = m_redline_rpm - 100.0f;
+    }
+    if (m_redline_recover_rpm < m_idle_rpm + 1.0f) {
+        m_redline_recover_rpm = m_idle_rpm + 1.0f;
     }
 }
 float EnginePhenomenological::get_redline_rpm() const {
@@ -91,13 +136,17 @@ float EnginePhenomenological::get_friction_coeff() const {
     return m_friction_coeff;
 }
 void EnginePhenomenological::set_redline_recover_rpm(float p_val) {
-m_redline_recover_rpm =  CLAMP(p_val, m_idle_rpm ,m_redline_rpm );
+    if (std::isnan(p_val)) return;
+    m_redline_recover_rpm = CLAMP(p_val, m_idle_rpm, m_redline_rpm);
 }
 float EnginePhenomenological::get_redline_recover_rpm() const {
     return m_redline_recover_rpm;
 }
 
 void EnginePhenomenological::set_max_turbo_rpm(float p_val) {
+    // Floor at 1 RPM — 0 would make boost_ratio = turbo_rpm / 0 = inf,
+    // then boost_bar = inf, then torque = NaN. NaN falls through (NaN > 0
+    // false) → 1.0, safe.
     m_max_turbo_rpm = p_val > 0.0f ? p_val : 1.0f;
 }
 float EnginePhenomenological::get_max_turbo_rpm() const {
@@ -105,6 +154,10 @@ float EnginePhenomenological::get_max_turbo_rpm() const {
 }
 
 void EnginePhenomenological::set_max_boost_bar(float p_val) {
+    if (!std::isfinite(p_val)) return;
+    // 20 bar ceiling catches unit bugs (bar vs psi vs kPa) — no
+    // road or race engine runs above this.
+    if (p_val > 20.0f) p_val = 20.0f;
     m_max_boost_bar = p_val >= 0.0f ? p_val : 0.0f;
 }
 float EnginePhenomenological::get_max_boost_bar() const {
@@ -123,52 +176,122 @@ float EnginePhenomenological::get_turbo_tau() const {
 
 void EnginePhenomenological::set_boost_gain(float p_val) {
     // 0 = NA (no boost applied). 0.5 = healthy turbo. 1.5+ = race turbo.
-    // Allow zero because "boost_gain = 0" is the documented way to turn
-    // the turbo off entirely (same engine, just no torque multiplier).
+    // isfinite catches both NaN and ±inf — a `>= 0` ternary lets NaN
+    // fall to 0 (safe) but lets inf through, and `boost_bar * inf`
+    // at startup (boost_bar = 0) produces 0 × inf = NaN.
+    if (!std::isfinite(p_val)) return;
     m_boost_gain = p_val >= 0.0f ? p_val : 0.0f;
 }
 float EnginePhenomenological::get_boost_gain() const {
     return m_boost_gain;
 }
 
+void EnginePhenomenological::set_overrun_enter_rpm(float p_val) {
+    if (std::isnan(p_val)) return;
+    // Must sit above idle (with margin) and below redline (with margin)
+    m_overrun_enter_rpm = Math::clamp(p_val, m_idle_rpm + 100.0f, m_redline_rpm - 200.0f);
+}
+
+void EnginePhenomenological::set_overrun_exit_rpm(float p_val) {
+    if (std::isnan(p_val)) return;
+    // Must be below enter (hysteresis) and at/above idle
+    m_overrun_exit_rpm = Math::clamp(p_val, m_idle_rpm, m_overrun_enter_rpm - 100.0f);
+}
+
+void EnginePhenomenological::set_torque_peak_rpm(float p_val) {
+    if (std::isnan(p_val)) return;
+    const float span = m_redline_rpm - m_idle_rpm;
+    if (span < 1.0f) return;
+    const float norm = (p_val - m_idle_rpm) / span;
+    m_torque_peak_norm = Math::clamp(norm, 0.05f, 0.95f);
+}
+
+float EnginePhenomenological::get_torque_peak_rpm() const {
+    return m_idle_rpm + m_torque_peak_norm * (m_redline_rpm - m_idle_rpm);
+}
+
+void EnginePhenomenological::set_torque_idle_mult(float p_val) {
+    if (std::isnan(p_val)) return;
+    // 0 = no torque at idle (won't idle), 1 = same as peak (flat low end)
+    m_torque_idle_mult = Math::clamp(p_val, 0.1f, 1.0f);
+}
+
+void EnginePhenomenological::set_torque_redline_mult(float p_val) {
+    if (std::isnan(p_val)) return;
+    // 0 = engine dies at redline, 1 = holds peak all the way
+    m_torque_redline_mult = Math::clamp(p_val, 0.1f, 1.0f);
+}
+
 float EnginePhenomenological::get_turbo_rpm() const {
     return m_turbo_rpm;
 }
 
-float EnginePhenomenological::torque_curve(float p_norm) {
-    // Peak at norm = 0.4(40% of usable rpm span).
-    // falls to 0.7 at idle, 0.6 at redline. 
-    // asymetric - slow rise fast fall --matches real world dyno curves
-    if (p_norm <= 0.4f) {
-        return 0.7f + 0.3f * (p_norm/ 0.4f);
+float EnginePhenomenological::torque_curve(float p_norm) const {
+    // Piecewise linear curve peaking at m_torque_peak_norm.
+    // Below peak: linear from m_torque_idle_mult up to 1.0
+    // Above peak: linear from 1.0 down to m_torque_redline_mult
+    //
+    // Defaults (peak=0.4, idle=0.7, redline=0.6) give:
+    //   norm=0    → 0.7
+    //   norm=0.4  → 1.0  (peak)
+    //   norm=1.0  → 0.6
+    //
+    // Example shapes:
+    //   F1 engine:  peak=0.65, idle=0.5, redline=0.75 — peaky, pulls to redline
+    //   Diesel van: peak=0.15, idle=0.75, redline=0.45 — flat then falls
+    //   AMG V8:     peak=0.40, idle=0.65, redline=0.70 — broad plateau
+    const float peak = Math::clamp(m_torque_peak_norm, 0.05f, 0.95f);
 
+    if (p_norm <= peak) {
+        // Rise from idle_mult to 1.0 over [0, peak]
+        return m_torque_idle_mult + (1.0f - m_torque_idle_mult) * (p_norm / peak);
     } else {
-        return 1.0f - 0.4f * ((p_norm - 0.4f)/ 0.6f);
+        // Fall from 1.0 to redline_mult over [peak, 1]
+        const float tail_span = 1.0f - peak;
+        return 1.0f - (1.0f - m_torque_redline_mult) * ((p_norm - peak) / tail_span);
     }
 }
 EngineState EnginePhenomenological::next_state(float p_rpm, float p_throttle) const {
-    // Priority matters
+    // Priority order — first match wins.
 
-    //1. RevLimitCut -- highyerst priority - can enter from anywhere
+    // 1. RevLimitCut — highest priority, can enter from any state.
+    // Hysteresis: once here, must drop below recover_rpm to exit.
     if (m_state == EngineState::RevLimitCut) {
         if (p_rpm < m_redline_recover_rpm) return EngineState::Running;
         return EngineState::RevLimitCut;
     }
     if (p_rpm >= m_redline_rpm) return EngineState::RevLimitCut;
-    // 2. OverrunCut -- throttle lifted at speed
-    if(m_state ==  EngineState::OverrunCut) {
+
+    // 2. OverrunCut — throttle lifted at speed (fuel cut for coasting).
+    // Hysteresis: once here, must see throttle or drop below exit_rpm.
+    if (m_state == EngineState::OverrunCut) {
         if (p_throttle > 0.05f || p_rpm < m_overrun_exit_rpm) return EngineState::Running;
         return EngineState::OverrunCut;
     }
     if (p_throttle < 0.02f && p_rpm > m_overrun_enter_rpm) return EngineState::OverrunCut;
 
-    // 3. idle -- throttle off, RPM near idle
+    // 3. Idle — throttle off, RPM near idle.
+    // No hysteresis on this one: state carries no torque difference
+    // from Running, so flip-flop at the boundary is purely cosmetic.
     if (p_throttle < 0.02f && p_rpm < m_idle_rpm + 100.0f) return EngineState::Idle;
 
     return EngineState::Running;
 }
 EngineOutput EnginePhenomenological::step(float rpm, float throttle, float dt) {
     EngineOutput out{};
+
+    // NaN guard. CLAMP(NaN, lo, hi) returns NaN (both comparisons are
+    // false). A NaN rpm or throttle would poison torque → wheel spin →
+    // velocity → position, permanently. Also guards dt because the
+    // turbo integrator's exp(-dt/tau) would produce NaN if dt is NaN.
+    // Matches EngineSimple's guard.
+    if (std::isnan(rpm) || std::isnan(throttle) || std::isnan(dt)) {
+        out.rpm    = m_idle_rpm;
+        out.torque = 0.0f;
+        out.load   = 0.0f;
+        out.state  = m_state;
+        return out;
+    }
 
     // 1. Clamp inputs
     const float clamped_rpm = CLAMP(rpm, m_idle_rpm, m_redline_rpm);
@@ -230,7 +353,9 @@ EngineOutput EnginePhenomenological::step(float rpm, float throttle, float dt) {
         combustion_torque *= (1.0f + boost_bar * m_boost_gain);
     }
 
-    // 4. friction (always applied, positive or negative)
+    // 4. Friction — always subtracted. During overrun/rev-cut combustion
+    // is 0, so torque goes negative (engine braking). Friction is what
+    // pulls RPM down when fuel is cut.
     const float friction = m_friction_base + m_friction_coeff * clamped_rpm;
 
     // 5. Net torque

@@ -621,22 +621,6 @@ shadow_mesh = SubResource("ArrayMesh_ycdy4")
 
 [node name="main" type="Node3D"]
 script = ExtResource("1_fs8wt")
-F1Mass = 1200.0
-F1Friction = 1.5
-F1AeroBalance = 0.0
-F1DownforceCoefficient = 0.9
-F1DragCoefficient = 0.8
-F1FrontalArea = 2.0
-F1InitialTireTemp = 30.0
-F1CamberFront = -0.2
-F1CamberRear = -0.1
-F1ToeFront = -0.1
-F1AckermannFactor = 0.9
-F1ArbFront = 100000.0
-F1ArbRear = 100000.0
-UseAdvancedDrivetrain = true
-UsePhenomenologicalEngine = true
-UpShiftRPM = 7000.0
 ThrottleRampRate = 2.0
 BrakeRampRate = 9.0
 
@@ -649,7 +633,6 @@ shadow_enabled = true
 environment = SubResource("Environment_5vw27")
 
 [node name="SimulationScheduler" type="SimulationScheduler" parent="."]
-max_frequency = 60.0
 
 [node name="ramp" type="Node3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -2.12888)

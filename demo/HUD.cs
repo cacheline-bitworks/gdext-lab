@@ -44,16 +44,27 @@ public partial class HUD : CanvasLayer
 	private float _fpsAccum = 0f;
 	private float _fpsSmoothedMs = 16.6f;
 
+	// RPM range — read from the engine each frame when available,
+	// fall back to these defaults for simple engines that don't expose
+	// get_redline_rpm / get_idle_rpm.
 	private float _upShiftRpm   = 6500f;
 	private float _downShiftRpm = 3000f;
 	private float _redlineRpm   = 8000f;
 	private float _idleRpm      = 800f;
+	// Max boost — read from engine. 0 means the boost cluster hides.
+	private float _maxBoostBar  = 0f;
 
-	// Matches EnginePhenomenological::m_max_boost_bar default.
-	private const float MAX_BOOST_BAR = 1.5f;
-
+	// Cached drivetrain ref. Refreshed on identity change (SetTarget or
+	// drivetrain swap). DrivetrainBase exposes engine accessors as
+	// read-only properties, so we cache to avoid per-frame Call() overhead.
 	private GodotObject? _cachedDrivetrain = null;
 	private bool _cachedHasGears = false;
+	// Engine is nested inside the drivetrain. Two-level cache — an engine
+	// swap (mid.set_engine(newEngine) on the same DrivetrainMid) would
+	// leave the RPM redline / boost max stale with only `_cachedDrivetrain`
+	// tracked. Doesn't happen today, but the preset architecture makes it a
+	// when, not an if.
+	private GodotObject? _cachedEngine = null;
 
 	// Palette
 	private static readonly Color ColBg      = new Color(0.055f, 0.065f, 0.085f, 0.88f);
@@ -84,7 +95,9 @@ public partial class HUD : CanvasLayer
 		_upShiftRpm = upShiftRpm;
 		_downShiftRpm = downShiftRpm;
 		_cachedDrivetrain = null;
+		_cachedEngine = null;
 		_cachedHasGears = false;
+		_maxBoostBar = 0f;
 		UpdateTireLayout();
 	}
 
@@ -362,17 +375,37 @@ public partial class HUD : CanvasLayer
 			_ => "?"
 		};
 
-		// Drivetrain
+		// Drivetrain + nested engine
 		GodotObject? dtObj = null;
 		if (_car.HasMethod("get_drivetrain"))
 			dtObj = _car.Call("get_drivetrain").AsGodotObject();
 
-		if (dtObj != _cachedDrivetrain)
+		GodotObject? engObj = null;
+		if (dtObj != null && dtObj.HasMethod("get_engine"))
+			engObj = dtObj.Call("get_engine").AsGodotObject();
+
+		if (dtObj != _cachedDrivetrain || engObj != _cachedEngine)
 		{
 			_cachedDrivetrain = dtObj;
+			_cachedEngine = engObj;
 			_cachedHasGears = dtObj != null
 				&& dtObj.HasMethod("has_gearbox")
 				&& (bool)dtObj.Call("has_gearbox");
+
+			// Engine params — defaults so a Simple-engine path still has
+			// sane RPM bars.
+			_maxBoostBar = 0f;
+			_redlineRpm = 8000f;
+			_idleRpm = 800f;
+			if (engObj != null)
+			{
+				if (engObj.HasMethod("get_max_boost_bar"))
+					_maxBoostBar = (float)engObj.Call("get_max_boost_bar");
+				if (engObj.HasMethod("get_redline_rpm"))
+					_redlineRpm = (float)engObj.Call("get_redline_rpm");
+				if (engObj.HasMethod("get_idle_rpm"))
+					_idleRpm = (float)engObj.Call("get_idle_rpm");
+			}
 		}
 
 		float rpm = 0f;
@@ -419,7 +452,9 @@ public partial class HUD : CanvasLayer
 			_headerSub.Text = $"{layoutStr} · SIMPLE";
 		}
 
-		// RPM bar
+		// RPM bar — now uses actual redline/idle and the shift-up point
+		// (previously these were hardcoded 8000/800 and the shift points
+		// were passed in but never used).
 		_rpmLabel.Text = $"{rpm:0} RPM";
 		UpdateRpmBar(rpm);
 
@@ -468,11 +503,13 @@ public partial class HUD : CanvasLayer
 			&& (float)_car.Call("get_handbrake_input") > 0.1f;
 		_hbPill.AddThemeColorOverride("font_color", hbOn ? ColRed : ColMuted);
 
-		// Boost only when geared drivetrain
-		_boostGroup.Visible = _cachedHasGears;
-		if (_cachedHasGears)
+		// Boost cluster — only shown when the engine actually produces boost.
+		// Previously gated on _cachedHasGears alone, which showed an empty
+		// cluster for EngineSimple (turbo_pressure always 0).
+		_boostGroup.Visible = _cachedHasGears && _maxBoostBar > 0.001f;
+		if (_boostGroup.Visible)
 		{
-			float t = Mathf.Clamp(boost / MAX_BOOST_BAR, 0f, 1f);
+			float t = Mathf.Clamp(boost / Mathf.Max(0.001f, _maxBoostBar), 0f, 1f);
 			int filled = Mathf.RoundToInt(t * _boostSegs.Length);
 			for (int i = 0; i < _boostSegs.Length; i++)
 			{
@@ -521,8 +558,16 @@ public partial class HUD : CanvasLayer
 	private void UpdateRpmBar(float rpm)
 	{
 		int count = _rpmSegs.Length;
-		float t = Mathf.Clamp((rpm - _idleRpm) / (_redlineRpm - _idleRpm), 0f, 1f);
+		float range = Mathf.Max(1f, _redlineRpm - _idleRpm);
+		float t = Mathf.Clamp((rpm - _idleRpm) / range, 0f, 1f);
 		int filled = Mathf.RoundToInt(t * count);
+
+		// Band positions: green up to upShiftRpm, yellow up to redline*0.85,
+		// orange to redline, red at/above redline. When upShiftRpm is
+		// unavailable (0 or >redline), fall back to fraction-based bands.
+		float upFrac = (_upShiftRpm > _idleRpm && _upShiftRpm < _redlineRpm)
+			? (_upShiftRpm - _idleRpm) / range
+			: 0.60f;
 
 		for (int i = 0; i < count; i++)
 		{
@@ -531,7 +576,7 @@ public partial class HUD : CanvasLayer
 			{
 				float frac = (float)i / count;
 				if (rpm >= _redlineRpm) c = ColRed;
-				else if (frac < 0.60f) c = ColGreen;
+				else if (frac < upFrac) c = ColGreen;
 				else if (frac < 0.82f) c = ColYellow;
 				else c = ColOrange;
 			}

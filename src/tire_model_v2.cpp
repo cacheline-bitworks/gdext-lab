@@ -39,6 +39,8 @@ void TireModelV2::_bind_methods() {
 // Property accessors
 //
 void TireModelV2::set_nominal_load(float p_load) {
+	// Floor at 1 N — effective_mu() divides by this on every force call.
+	// (NaN > 1.0f is false → also lands on 1 N. Safe by accident.)
 	m_nominal_load = p_load > 1.0f ? p_load : 1.0f;
 }
 
@@ -47,6 +49,9 @@ float TireModelV2::get_nominal_load() const {
 }
 
 void TireModelV2::set_load_sensitivity(float p_k) {
+	// isfinite catches NaN (both ternaries false → NaN lands in field)
+	// and ±inf (clamps, but through the wrong path).
+	if (!std::isfinite(p_k)) return;
 	// k_load typically ranges from 0.05 (very stiff) to 0.35 (very soft)
 	m_load_sensitivity = p_k < 0.0f ? 0.0f : (p_k > 0.5f ? 0.5f : p_k);
 }
@@ -91,7 +96,8 @@ float TireModelV2::effective_mu(float p_load, float p_friction) const {
 float TireModelV2::compute_force_x(float p_slip_ratio, float p_vertical_load, float p_friction) const {
 	// Negative Fz flips the sign of D. See TireModelV1::compute_force_x.
 	const float Fz = p_vertical_load > 0.0f ? p_vertical_load : 0.0f;
-	// V2 change: use effective mu instead of raw friction
+	// V2 signature effect — every force gain flows through effective_mu,
+	// not raw p_friction. This is where load sensitivity lives.
 	const float mu_eff = effective_mu(Fz, p_friction);
 	const float D = mu_eff * Fz;
 
@@ -104,14 +110,13 @@ float TireModelV2::compute_force_x(float p_slip_ratio, float p_vertical_load, fl
 	const float inner = Bx - E * (Bx - std::atan(Bx));
 	const float raw = D * std::sin(C * std::atan(inner));
 
-	// Same falloff as V1
+	// Falloff past the peak. 0.2 → 64% of peak at slip 3.0 — enough
+	// bite for the tire to stop wheelspin once TCS cuts torque.
+	// Steeper (0.4, V1's value) leaves only 47% at max slip, so the
+	// wheels spin indefinitely against drive.
 	const float ax = std::fabs(x);
 	float falloff = 1.0f;
 	if (ax > 0.2f) {
-		// Was 0.4. At slip 3.0 force was 47% of peak — insufficient
-		// to balance drive torque, so wheels spun to max and stayed
-		// there. 0.2 keeps force at 64% of peak, which gives the tire
-		// enough bite to stop wheelspin once TCS cuts torque.
 		falloff = 1.0f / (1.0f + 0.2f * (ax - 0.2f));
 	}
 	return raw * falloff;
@@ -138,9 +143,8 @@ float TireModelV2::compute_force_y(float p_slip_angle, float p_vertical_load, fl
 	const float ax = std::fabs(x);
 	float falloff = 1.0f;
 	if (ax > 0.15f) {
-		// Was 0.6. At slip angle 1.0 rad lateral force was 66% of
-		// peak. 0.3 keeps 80% — noticeably better cornering grip
-		// at the limit without making the tire feel artificial.
+		// 0.3 → 80% of peak at slip angle 1.0 rad. Steeper (0.6)
+		// leaves 66% at the limit — too slippery to hold a drift.
 		falloff = 1.0f / (1.0f + 0.3f * (ax - 0.15f));
 	}
 	return raw * falloff;
@@ -153,11 +157,10 @@ float TireModelV2::compute_force_y(float p_slip_angle, float p_vertical_load, fl
 WheelOutput TireModelV2::step(const WheelInput &p_input) {
 	WheelOutput output;
 
-	// NaN guard. Protects V2, V3 (inherits this step), and the tire-force
-	// path of V4 (which calls V3::step = this). Without this, V3's
-	// relaxation state m_relaxed_slip_* becomes NaN and is permanently
-	// stuck — the first-order lag cannot mathematically recover from NaN.
-	// Includes dt because V3's filter hooks divide by it.
+	// NaN guard. Protects V2, V3 (inherits this step), and V4 (which
+	// calls V3::step). Without this, V3's relaxation state becomes NaN
+	// and is permanently stuck — a first-order lag cannot recover from
+	// NaN. Includes dt because V3's filter hooks divide by it.
 	if (std::isnan(p_input.angular_velocity) ||
 			std::isnan(p_input.vertical_load) ||
 			std::isnan(p_input.friction_coefficient) ||
@@ -225,11 +228,9 @@ WheelOutput TireModelV2::step(const WheelInput &p_input) {
 	//
 	//      (Fx^2 + Fy^2) <= (mu*Fz)^2
 	//
-	// Use the same Fz clamp as the force functions. Without this, the
-	// ellipse peak uses negative Fz and the constraint becomes: (Fx/neg)^2
-	// + (Fy/neg)^2 <= 1, which is degenerate for negative mu*Fz — the
-	// branch below (f_peak_x > 1.0f) skips the clamp entirely and forces
-	// flow through unconstrained.
+	// Fz clamp — matches the force functions. Without it, negative Fz
+	// makes the ellipse denominator negative, degenerates the ratio,
+	// and lets unconstrained forces slip past the f_peak_x > 0.1 guard.
 	const float Fz_clamped = p_input.vertical_load > 0.0f ? p_input.vertical_load : 0.0f;
 	const float mu_eff = effective_mu(Fz_clamped, p_input.friction_coefficient);
     const float f_peak_x = mu_eff * Fz_clamped;                                  // longitudinal ceiling
@@ -250,6 +251,9 @@ WheelOutput TireModelV2::step(const WheelInput &p_input) {
         fx = 0.0f;
         fy = 0.0f;
     }
+	// Self-aligning torque. Positive fy → negative moment (opposes the
+	// turn). The trail sits behind the steering axis, so the force always
+	// pulls the wheel back toward straight.
 	output.moment_z = -fy * m_pneumatic_trail;
 
 	output.force_x = fx;
@@ -294,6 +298,9 @@ Dictionary TireModelV2::step_gd(float p_omega, float p_torque, float p_brake_tor
 	return result;
 }
 void TireModelV2::set_pneumatic_trail(float p_val) {
+	if (!std::isfinite(p_val)) return;
+	// Floor at 0 — negative trail inverts the self-aligning torque
+	// (would turn the wheel INTO the turn instead of back to straight).
 	m_pneumatic_trail = p_val < 0.0f ? 0.0f : p_val;
 }
 

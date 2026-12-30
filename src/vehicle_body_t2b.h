@@ -16,7 +16,7 @@ using namespace godot;
 // CornerConfig - per-corner suspension parameters
 // 
 struct CornerConfig {
-	float spring_rate = 35000.0f; // Softened  for raycast stability at test
+	float spring_rate = 35000.0f; // Stiffer than T2c's 15k — raycast stability needs it
 	float damper_bump = 2500.0f;
 	float damper_rebound = 4000.0f;
 };
@@ -71,11 +71,10 @@ class VehicleBodyT2b : public VehicleBody {
 	float m_corner_loads[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 	Vector3 m_contact_normal[4] = { Vector3(0,1,0), Vector3(0,1,0), Vector3(0,1,0), Vector3(0,1,0) };
 
-	// -- T2b stabilizers (AI tier: minimal, no substepping) --
-	// Smoothed contact normal per corner. Slews at 120°/s to prevent
-	// force-vector snaps at ramp lips. Without it, a normal flip
-	// (flat -> 30° ramp in one frame) injects a torque impulse the
-	// chassis can't absorb — felt as "unstable mount".
+	// -- T2b stabilizers (AI tier: minimal, no substepping) -
+	// Exponential low-pass on the contact normal (20 Hz cutoff). A
+	// one-frame normal flip — flat → 30° ramp — otherwise injects a
+	// torque impulse the chassis can't absorb ("unstable mount").
 	Vector3 m_smoothed_normal[4] = {
 		Vector3(0,1,0), Vector3(0,1,0), Vector3(0,1,0), Vector3(0,1,0)
 	};
@@ -83,6 +82,16 @@ class VehicleBodyT2b : public VehicleBody {
 	// slew limit — bounds dF/dt so a single-frame raycast glitch cannot
 	// inject an explosive force. THE phantom-force fix.
 	float m_prev_susp_force[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+	// Persistent spring/damper force mirrors. step() locals are
+	// initialized from these so single-tick ray dropouts (bridge ticks)
+	// preserve the last valid forces instead of reading uninitialized
+	// stack garbage (UB — the previous "keep previous values" comment
+	// was false because the locals do not persist across calls).
+	float m_prev_spring_force[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	float m_prev_damper_force[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+	
 
 	// True when this corner was airborne on the previous tick.
 	// Used by the landing-energy cap: a wheel that has just re-contacted
@@ -100,14 +109,28 @@ class VehicleBodyT2b : public VehicleBody {
 	Vector3 m_dbg_ray_normal[4] = {};
 	bool m_dbg_ray_found[4] = {false, false, false, false};
 
+	// Bridge-tick mirrors for ray hit state. Preserves the last valid
+	// contact point across a one-tick dropout — without this, the tire
+	// contact-velocity path and CG-height estimator see mount_world
+	// (garbage) on the miss tick.
+	bool m_wc_hit[4] = {false, false, false, false};
+	Vector3 m_wc_pos[4] = { Vector3(), Vector3(), Vector3(), Vector3() };
+
+
 	// Tires (order: FL, FR, RL, RR). Abstract base for runtime selection.
 	Ref<TireModel> m_tires[4];
 	
-		// Per-wheel smoothed TCS torque multiplier. 1.0 = full torque,
-	// lower = reduced. Smoothed over ~5 Hz so TCS doesn't snap on/off
-	// every frame — prevents RPM wobble from abrupt torque steps.
+	// Per-wheel smoothed TCS torque multiplier. 1.0 = full torque,
+	// lower = reduced. First-order lag at 8 Hz — smooths on/off so
+	// TCS doesn't snap and wobble RPM.
 	float m_tcs_blend[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 
+	// Per-wheel smoothed ABS torque multiplier. Mirrors m_tcs_blend —
+	// unsmoothed ABS on a single-tick slip spike was a visible brake
+	// pulse.
+	float m_abs_blend[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
+	
 	// Idle suspension fade: 0 = normal driving, 1 = fully parked.
 	// Blends compression toward static equilibrium and zeros dynamic
 	// velocity/damper force so raycast noise cannot inject phantom
@@ -134,6 +157,21 @@ public:
 	float get_pitch_rate() const;
 	float get_roll() const;
 	float get_roll_rate() const;
+
+	// Suspension tuning. Front covers FL+FR (indices 0,1); rear covers
+	// RL+RR (indices 2,3). spring_rate is in N/m at the 800 kg reference
+	// — step() scales by (m_mass / 800). A 1800 kg van with the same
+	// config value as a 500 kg Corvette gets 3.6× the actual spring
+	// rate; to make a heavy car feel soft, use a LOW config value.
+	void set_suspension_front(float p_spring_rate, float p_damper_bump, float p_damper_rebound);
+	void set_suspension_rear(float p_spring_rate, float p_damper_bump, float p_damper_rebound);
+
+	float get_spring_rate_front()    const { return m_front_left.spring_rate; }
+	float get_spring_rate_rear()     const { return m_rear_left.spring_rate; }
+	float get_damper_bump_front()    const { return m_front_left.damper_bump; }
+	float get_damper_rebound_front() const { return m_front_left.damper_rebound; }
+	float get_damper_bump_rear()     const { return m_rear_left.damper_bump; }
+	float get_damper_rebound_rear()  const { return m_rear_left.damper_rebound; }
 
 
 
@@ -171,4 +209,7 @@ public:
   	void step(double p_delta) override;
 
 	void reset() override;
+	// Honestly i would recomend t2c(6DOF ) over building T2b, 
+	// t2b looked humble untill the moment i introduced raycast
+	// then shit turned real. Real bugs with real personalities.
 };

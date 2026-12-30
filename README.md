@@ -51,6 +51,12 @@ wrong the first time.
 | **Adaptive scheduler** | Frame-time feedback, quality scaling | Done |
 | **C# Frontend** | Input handling, HUD, Auto/Manual shifting | Done |
 
+### Collisions
+| Component | Purpose | Status |
+|---|---|---|
+| **ChassisCollider** | To shine where Godot Rigidbody fails | Done |
+| **Adaptive ChassisCollider** | Gives lower tiers collisions at a fraction cost of highyer tiers | Done |
+
 ### Documentation
 
 - [`docs/gotchas.md`](docs/gotchas.md) — every debugging trap hit while building this
@@ -188,7 +194,7 @@ just what went right.
 - **Not a template** — templates tell you "put your code here." This tells you
   why each piece exists.
 - **Not production-ready yet** — its mostly build to be learning friendly, not shipping.
-- **Not complete yet** — they're things like chassis collision and custom editor planned for last production ready version but not yet build.
+- **Not complete yet** — they're things like FM/AM Synthesis(for turbo and EV's), custom editor and possibly TRFC planned for last production ready version but not yet build.
 
 ---
 

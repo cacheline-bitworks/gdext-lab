@@ -1,0 +1,86 @@
+[gd_resource type="Resource" script_class="CarConfig" load_steps=10 format=3 uid="uid://csx0tyeu7yqaa"]
+
+[ext_resource type="Resource" path="res://corvette_chassis.tres" id="1_b0y12"]
+[ext_resource type="PackedScene" uid="uid://bfh60xbi2js14" path="res://corvette_visual.tscn" id="1_glnhh"]
+[ext_resource type="Script" uid="uid://ceignixffq2b6" path="res://CarConfig.cs" id="1_pusem"]
+[ext_resource type="Resource" path="res://corvette_engine.tres" id="2_j4m43"]
+[ext_resource type="Resource" path="res://corvette_gearbox.tres" id="3_8s2pb"]
+[ext_resource type="Resource" path="res://corvette_suspension.tres" id="4_52st3"]
+[ext_resource type="Resource" path="res://corvette_tire.tres" id="5_cdxje"]
+[ext_resource type="Resource" path="res://corvette_turbo.tres" id="6_vd1du"]
+[ext_resource type="Resource" path="res://corvette_wheels.tres" id="8_qss0v"]
+
+[resource]
+script = ExtResource("1_pusem")
+DisplayName = "Corvette"
+VisualScene = ExtResource("1_glnhh")
+Chassis = ExtResource("1_b0y12")
+Wheels = ExtResource("8_qss0v")
+Tire = ExtResource("5_cdxje")
+Suspension = ExtResource("4_52st3")
+Engine = ExtResource("2_j4m43")
+Turbo = ExtResource("6_vd1du")
+Gearbox = ExtResource("3_8s2pb")
+DriveLayout = 0
+BrakeBias = 0.6
+MaxBrakeTorque = 6000.0
+MaxHandbrakeTorque = 35000.0
+MaxSteerAngle = 0.5
+TcsEnabled = true
+AbsEnabled = true
+TcsSlipThreshold = 0.15
+AbsSlipThreshold = 0.1
+AeroBalance = 0.45
+DownforceCoefficient = 2.5
+DragCoefficient = 0.35
+FrontalArea = 1.3
+UseLaunchControl = true
+LaunchTargetRpm = 4000.0
+LaunchTorqueFraction = 0.7
+LaunchExitRpm = 5500.0
+Tier = 5
+Mass = 1000.0
+Friction = 2.0
+InitialTireTemp = 90.0
+SpringRateFront = 35000.0
+SpringRateRear = 35000.0
+DamperBumpFront = 4500.0
+DamperReboundFront = 6000.0
+DamperBumpRear = 4500.0
+DamperReboundRear = 6000.0
+BodyCgHeight = 0.1
+PitchFeel = 1.0
+RollFeel = 1.0
+UseAdvancedDrivetrain = true
+UsePhenomenologicalEngine = true
+EngineMaxTorque = 400.0
+EngineIdleRpm = 800.0
+EngineRedlineRpm = 8000.0
+EngineFrictionBase = 15.0
+EngineFrictionCoeff = 0.08
+EngineRedlineRecover = 7700.0
+TurboMaxRpm = 150000.0
+TurboMaxBoost = 2.5
+TurboTau = 1.0
+TurboBoostGain = 2.0
+Gear1Ratio = 3.5
+Gear2Ratio = 2.1
+Gear3Ratio = 1.4
+Gear4Ratio = 1.0
+Gear5Ratio = 0.8
+Gear6Ratio = 0.7
+ReverseRatio = 3.5
+FinalDrive = 3.7
+DrivetrainEfficiency = 0.7
+DiffLock = 0.0
+EngineInertia = 0.25
+ShiftMode = 0
+UpShiftRpm = 6500.0
+DownShiftRpm = 3000.0
+TorquePeakRpm = 3680.0
+TorqueIdleMult = 0.7
+TorqueRedlineMult = 0.6
+OverrunEnterRpm = 1500.0
+OverrunExitRpm = 1200.0
+EngineRpmFilterTau = 0.15
+metadata/_custom_type_script = "uid://ceignixffq2b6"

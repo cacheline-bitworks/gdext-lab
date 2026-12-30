@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="ChassisPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://ChassisPreset.cs" id="1_6fys6"]
+
+[resource]
+script = ExtResource("1_6fys6")
+DisplayName = "Chassis"
+Tier = 5
+Mass = 1000.0
+WheelBase = 3.8
+TrackWidth = 2.4
+RideHeight = 0.1
+SuspensionTravel = 0.3
+CgOffsetX = 0.0
+BoxHalfExtents = Vector3(2.8, 0.5, 1.2)
+BoxOffset = Vector3(0, 0.6, 0)
+BodyCgHeight = 0.1
+PitchFeel = 1.0
+RollFeel = 1.0

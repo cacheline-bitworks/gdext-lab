@@ -15,14 +15,14 @@ protected:
 	Vector3 m_velocity;
 
 	// Scheduler-managed fields. Set by SimulationScheduler each tick.
-	float m_importance = 0.5f;           // How much the gameplay cares(0..1) - feeds back to m_current_frequency
-	// Neutral default (0.5) instead of max (1.0). Freshly added entities
-	// report neutral priority until the first scheduler tick overwrites
-	// this — max default made every spawn look "urgent" to any frontend
-	// code reading get_priority() before the first tick.
-	float m_priority = 0.5f;             // Urgency of next tick
-	float m_current_frequency = 100.0f;  // like how often this entity wants to be stepped
-	float m_accumulator = 0.0f;          // Leftover time - the only thing with the actual math and the math is trivial
+	float m_importance = 0.5f;           // Gameplay significance, 0..1
+	// Neutral default (0.5), not max (1.0). Freshly added entities report
+	// neutral priority until the first scheduler tick — max default made
+	// every spawn look "urgent" to frontend code reading get_priority()
+	// before the first tick.
+	float m_priority = 0.5f;             // Computed: distance × importance blend, 0..1
+	float m_current_frequency = 100.0f;  // Target step rate, Hz (assigned by scheduler)
+	float m_accumulator = 0.0f;          // Time budget; ≥ 1/freq triggers a step
 
 	static void _bind_methods();
 

@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="WheelPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://WheelPreset.cs" id="1_jf1wr"]
+
+[resource]
+script = ExtResource("1_jf1wr")
+WheelRadius = 0.42
+WheelScale = 1.0
+FL_WheelMeshEulerDeg = Vector3(90, 180, 0)
+FR_WheelMeshEulerDeg = Vector3(90, 0, 0)
+RL_WheelMeshEulerDeg = Vector3(90, 180, 0)
+RR_WheelMeshEulerDeg = Vector3(90, 0, 0)

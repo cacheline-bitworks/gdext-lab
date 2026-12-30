@@ -1,0 +1,22 @@
+[gd_resource type="Resource" script_class="GearboxPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://GearboxPreset.cs" id="1_31s0s"]
+
+[resource]
+script = ExtResource("1_31s0s")
+UseAdvancedDrivetrain = true
+Gear1Ratio = 3.5
+Gear2Ratio = 2.1
+Gear3Ratio = 1.4
+Gear4Ratio = 1.0
+Gear5Ratio = 0.79
+Gear6Ratio = 0.7
+ReverseRatio = 3.5
+FinalDrive = 3.3
+DrivetrainEfficiency = 0.9
+DiffLock = 0.0
+EngineInertia = 0.3
+EngineRpmFilterTau = 0.15
+ShiftMode = 0
+UpShiftRpm = 6500.0
+DownShiftRpm = 3000.0

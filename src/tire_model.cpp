@@ -44,17 +44,18 @@ void TireModelV1::_bind_methods() {
 //   D: peak factor (maximum force value)
 //   E: curvature (shape near the peak)
 //
-// In v1, D = mu * Fz. The curve peaks at exactly D when the input is
-// near the natural peak slip value, and falls off beyond it.
+// In v1, D = mu * Fz. The bare formula peaks at D near the natural
+// peak slip — but it does NOT drop after that; it saturates. Each
+// compute_force_* below adds an explicit decay term to give the tire
+// the "greasy past the limit" feel real rubber has.
 // 
 float TireModelV1::compute_force_y(float p_slip_angle, float p_vertical_load, float p_friction) const {
-	// Clamp negative vertical load to zero. Physically a wheel lifts off
-	// the ground (Fz -> 0), it doesn't pull. A negative Fz flips the sign
-	// of D = mu*Fz, producing force in the opposite direction — an
-	// unloaded wheel suddenly generates driving force. This can happen
-	// with raycast suspension at the exact moment a wheel loses contact
-	// (jitter pushes the reported distance past wheel radius). Clamping
-	// here is the single point of protection regardless of caller.
+	// Floor Fz at zero. A wheel lifts off, it doesn't pull — that's the
+	// physical reality. But without this clamp, a negative Fz flips the
+	// sign of D = mu·Fz, and suddenly a wheel that isn't touching anything
+	// is shoving the car forward. It happens for real: raycast jitter at
+	// the moment of lift-off can push the reported distance past wheel
+	// radius for one frame. Clamp here, once, covers every caller.
 	const float Fz = p_vertical_load > 0.0f ? p_vertical_load : 0.0f;
 	const float D = p_friction * Fz;
 	const float B = m_lat_stiffness;
@@ -66,10 +67,10 @@ float TireModelV1::compute_force_y(float p_slip_angle, float p_vertical_load, fl
 	const float inner = Bx - E * (Bx - std::atan(Bx));
 	const float raw = D * std::sin(C * std::atan(inner));
 
-	// Explicit falloff past the peak.
-	// The single-sinusoid Pacejka does not fall off enough at large slip,
-	// so we add a decay term. Real tires lose 50-70% of lateral grip when
-	// fully sliding. Without this, the vehicle is unstable past the limit.
+	// Decay past the peak. Real tires go greasy past the limit — 50-70%
+	// of lateral grip lost when fully sliding. This term is what gives
+	// them that, and past-limit stability with it: without it, once you
+	// crossed peak slip there was nothing to tell you to back off.
 	const float ax = std::fabs(x);
 	float falloff = 1.0f;
 	if (ax > 0.15f) {
@@ -91,9 +92,10 @@ float TireModelV1::compute_force_x(float p_slip_ratio, float p_vertical_load, fl
 	const float inner = Bx - E * (Bx - std::atan(Bx));
 	const float raw = D * std::sin(C * std::atan(inner));
 
-	// Falloff past the peak. Slip ratios past the peak (which for our
-	// coefficients is around 0.15-0.2) also lose force. This stops the
-	// wheelspin runaway during launch.
+	// Decay past the peak. Longitudinal slip past ~0.20 loses force the
+	// same way lateral does — this is what stops a launch from turning
+	// into a runaway spin. Without it, full throttle at standstill was
+	// an infinite wheelspin.
 	const float ax = std::fabs(x);
 	float falloff = 1.0f;
 	if (ax > 0.2f) {
@@ -107,12 +109,10 @@ float TireModelV1::compute_force_x(float p_slip_ratio, float p_vertical_load, fl
 WheelOutput TireModelV1::step(const WheelInput &p_input) {
 	WheelOutput output;
 
-	// NaN guard. A NaN in any input propagates to slip, then to force,
-	// then through the vehicle integrator into velocity/position and
-	// poisons the whole simulation — no recovery path exists once
-	// m_position has NaN. Return zero output for this step (no force)
-	// rather than NaN. The next step with valid inputs produces correct
-	// force normally.
+	// NaN guard. One NaN input → NaN slip → NaN force → NaN velocity →
+	// NaN position. Once m_position has it, there is no recovery — every
+	// step from then on is NaN forever. Return zero force for this frame
+	// instead; the next frame with valid inputs works fine.
 	if (std::isnan(p_input.angular_velocity) ||
 			std::isnan(p_input.vertical_load) ||
 			std::isnan(p_input.friction_coefficient) ||

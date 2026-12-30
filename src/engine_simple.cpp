@@ -20,6 +20,9 @@ void EngineSimple::_bind_methods() {
 
 }
 void EngineSimple::set_max_torque(float p_val) {
+    // isfinite catches NaN (safe by accident — falls to 0) and ±inf
+    // (NOT safe — `inf > 0` is true, and inf enters the torque output).
+    if (!std::isfinite(p_val)) return;
     m_max_torque = p_val > 0.0f ? p_val : 0.0f;
 }
 float EngineSimple::get_max_torque() const {
@@ -27,7 +30,15 @@ float EngineSimple::get_max_torque() const {
 }
 
 void EngineSimple::set_idle_rpm(float p_val) {
-    m_idle_rpm = p_val > 0.0f ? p_val : 1.0f; 
+    if (!std::isfinite(p_val)) return;
+    // Floor at 1 RPM — 0 would collapse span = redline - idle, shifting
+    // the whole torque normalization. Also enforce idle < redline, or
+    // CLAMP(rpm, idle, redline) locks to idle and every rpm gives the
+    // same torque output.
+    const float max_idle = m_redline_rpm - 1.0f;
+    if (p_val > max_idle) p_val = max_idle;
+    if (p_val < 1.0f) p_val = 1.0f;
+    m_idle_rpm = p_val;
 }
 float EngineSimple::get_idle_rpm() const {
     return m_idle_rpm;
@@ -35,14 +46,14 @@ float EngineSimple::get_idle_rpm() const {
 
 
 void EngineSimple::set_redline_rpm(float p_val) {
-    // Reject NaN — comparison-based fallback would take the (idle + 1)
-    // branch, which is safe but accidental.
+    // NaN guard. Without it, the ternary falls to idle + 1 — a valid
+    // redline that effectively disables the engine (redlines at 801 RPM).
     if (std::isnan(p_val)) return;
-    // Redline must exceed idle, AND must be capped to a physically sane
-    // maximum. Without the cap, a frontend bug (wrong units, typo) can
-    // set redline to 1,000,000 RPM, stretching the torque curve so thin
-    // the car barely accelerates with no obvious error. 20,000 RPM is
-    // above any production or racing engine.
+
+    // Must exceed idle, and must be capped. Without the cap, a frontend
+    // bug (wrong units, typo) can set redline to 1,000,000 RPM —
+    // stretching the torque curve so thin the car barely accelerates
+    // with no obvious error. 20,000 RPM is above any production engine.
     constexpr float MAX_REDLINE_RPM = 20000.0f;
     float target = (p_val > m_idle_rpm + 1.0f) ? p_val : (m_idle_rpm + 1.0f);
     if (target > MAX_REDLINE_RPM) target = MAX_REDLINE_RPM;
@@ -54,23 +65,21 @@ float EngineSimple::get_redline_rpm() const {
 }
 
 EngineOutput EngineSimple::step(float rpm, float throttle, float /*dt*/) {
-     EngineOutput out{};
-    // NaN guard. CLAMP is a comparison-based macro — NaN compares false
-    // to both (v < min and v > max), so the macro returns NaN unchanged.
-    // A NaN rpm or throttle poisons the torque output, which then poisons
-    // the wheel spin integrator, then velocity, then position. Report
-    // idle / zero torque, matching the "no fuel" case; next step with
-    // valid inputs produces correct force normally.
+    EngineOutput out{};
+    // NaN guard. CLAMP is comparison-based — NaN compares false to both
+    // bounds, so CLAMP(NaN, min, max) returns NaN. A NaN rpm or throttle
+    // would poison torque → wheel spin → velocity → position. Report
+    // idle / zero torque instead, matching the "no fuel" case.
     if (std::isnan(rpm) || std::isnan(throttle)) {
         out.rpm    = m_idle_rpm;
         out.torque = 0.0f;
         out.load   = 0.0f;
         return out;
     }
-    // Rev limiter: hard fuel cut at redline. No torque above redline —
-     // the engine coasts down naturally. This is the simplest possible
-     // limiter and is still "Simple": no hysteresis, no bounce, no states.
-     // EnginePhenomenological will add the classic limiter-bounce feel.
+     // Rev limiter — hard fuel cut at redline. 0 torque above redline;
+     // rpm is the caller's to manage back down. Simplest possible limiter:
+     // no hysteresis, no bounce, no state. EnginePhenomenological will add
+     // the classic limiter-bounce feel.
      if (rpm >= m_redline_rpm) {
          out.rpm    = m_redline_rpm;
          out.torque = 0.0f;
@@ -83,8 +92,10 @@ EngineOutput EngineSimple::step(float rpm, float throttle, float /*dt*/) {
      // --- 2. Normalize RPM across usable span --
      const float span = m_redline_rpm - m_idle_rpm;
      const float norm = (span > 0.0f) ? ((clamped_rpm - m_idle_rpm)/ span) : 0.0f;
-     // --- 3 Symetric torque curve  ---
-     //peak at mid RPM(0.5)
+     // --- 3. Symmetric torque curve ---
+     // Parabola centered at norm = 0.5 (mid-RPM). Peaks at 1.0 there,
+     // drops to 0.75 at idle and redline. The `0.5` here is the
+     // normalized position, not RPM.
      const float centered = norm - 0.5f;
      const float curve = 1.0f - centered * centered;
      // -- 4. Torque output ---

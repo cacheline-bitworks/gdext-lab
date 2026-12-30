@@ -20,11 +20,9 @@ VehicleBodyT2a::VehicleBodyT2a() {
 	rear_v2.instantiate();
 	m_rear_tire = rear_v2;
 
-	// Instantiate simple Chassis Collider
+	// Chassis box. 0.12 m half-height, bottom at CG − 0.17 — clears the
+	// ground through brake dive without firing every tick.
 	m_chassis_collider.instantiate();
-	// Box was 0.8 m tall with bottom 0.24 m off ground. Under brake dive
-	// front-bottom corner rotated into the ground; the collider fired
-	// every tick — "front wheels stuck in ground".
 	Vector3 half_extents((m_wheel_base * 0.4f), 0.12f, (m_track_width * 0.35f));
 	Vector3 box_offset((m_cg_to_front - m_cg_to_rear) * 0.5f, -0.05f, 0.0f);
 	m_chassis_collider->setup_simple(half_extents, box_offset);
@@ -36,6 +34,14 @@ VehicleBodyT2a::VehicleBodyT2a() {
 		m_ray_queries[i]->set_collide_with_bodies(true);
 		m_ray_queries[i]->set_collide_with_areas(false);
 	}
+
+	// Initialize CG height so the car starts at zero compression, not
+	// underground. Matches T2c: radius + travel - mount.y puts the wheel
+	// bottom on the ground at zero compression; gravity then settles the
+	// car to static equilibrium inside the travel range. Without this the
+	// first tick reports max compression → ~4 G upward launch, car jumps
+	// ~3 m on spawn.
+	m_position.y = m_wheel_radius + m_suspension_travel - m_suspension_mounts[0].y;
 }
 
 void VehicleBodyT2a::_bind_methods() {
@@ -77,6 +83,17 @@ void VehicleBodyT2a::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_hit", "index"), &VehicleBodyT2a::get_dbg_ray_hit);
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_normal", "index"), &VehicleBodyT2a::get_dbg_ray_normal);
 	ClassDB::bind_method(D_METHOD("get_dbg_ray_found", "index"), &VehicleBodyT2a::get_dbg_ray_found);
+
+	ClassDB::bind_method(D_METHOD("set_suspension_front", "spring_rate", "damper_bump", "damper_rebound"),
+	&VehicleBodyT2a::set_suspension_front);
+	ClassDB::bind_method(D_METHOD("set_suspension_rear", "spring_rate", "damper_bump", "damper_rebound"),
+	&VehicleBodyT2a::set_suspension_rear);
+	ClassDB::bind_method(D_METHOD("get_spring_rate_front"), &VehicleBodyT2a::get_spring_rate_front);
+	ClassDB::bind_method(D_METHOD("get_spring_rate_rear"), &VehicleBodyT2a::get_spring_rate_rear);
+	ClassDB::bind_method(D_METHOD("get_damper_bump_front"), &VehicleBodyT2a::get_damper_bump_front);
+	ClassDB::bind_method(D_METHOD("get_damper_rebound_front"), &VehicleBodyT2a::get_damper_rebound_front);
+	ClassDB::bind_method(D_METHOD("get_damper_bump_rear"), &VehicleBodyT2a::get_damper_bump_rear);
+	ClassDB::bind_method(D_METHOD("get_damper_rebound_rear"), &VehicleBodyT2a::get_damper_rebound_rear);
 }
 
 float VehicleBodyT2a::get_yaw() const { return m_yaw; }
@@ -88,6 +105,20 @@ float VehicleBodyT2a::get_heave() const { return m_heave; }
 float VehicleBodyT2a::get_heave_velocity() const { return m_heave_velocity; }
 float VehicleBodyT2a::get_pitch() const { return m_pitch; }
 float VehicleBodyT2a::get_pitch_rate() const { return m_pitch_rate; }
+
+void VehicleBodyT2a::set_suspension_front(float p_sr, float p_db, float p_dr) {
+	if (std::isnan(p_sr) || std::isnan(p_db) || std::isnan(p_dr)) return;
+	m_suspension.spring_rate_front    = p_sr > 1.0f ? p_sr : 1.0f;
+	m_suspension.damper_bump_front    = p_db > 0.0f ? p_db : 0.0f;
+	m_suspension.damper_rebound_front = p_dr > 0.0f ? p_dr : 0.0f;
+}
+
+void VehicleBodyT2a::set_suspension_rear(float p_sr, float p_db, float p_dr) {
+	if (std::isnan(p_sr) || std::isnan(p_db) || std::isnan(p_dr)) return;
+	m_suspension.spring_rate_rear    = p_sr > 1.0f ? p_sr : 1.0f;
+	m_suspension.damper_bump_rear    = p_db > 0.0f ? p_db : 0.0f;
+	m_suspension.damper_rebound_rear = p_dr > 0.0f ? p_dr : 0.0f;
+}
 
 void VehicleBodyT2a::reset() {
 	VehicleBody::reset();
@@ -103,15 +134,22 @@ void VehicleBodyT2a::reset() {
 	for (int i = 0; i < 2; i++) {
 		m_airborne[i] = true;
 	}
+	// Match constructor's launch height — see T2c for full rationale.
+	m_position.y = m_wheel_radius + m_suspension_travel - m_suspension_mounts[0].y;
 }
 
 
 
 void VehicleBodyT2a::step(double p_delta) {
+	_record_tick();
 	const float dt = (float)p_delta;
 	if (dt <= 0.0f) {
 		return;
 	}
+
+	// Refresh derived inertias every step (cheap; immune to setter order).
+	update_derived_inertias();
+
 	if (!m_front_tire.is_valid() || !m_rear_tire.is_valid()) {
 		return;
 	}
@@ -133,7 +171,9 @@ void VehicleBodyT2a::step(double p_delta) {
 	m_chassis_collider->query_world(m_space_rid, m_chassis_rid, m_position, car_quat, m_velocity, dt, m_frame_contacts);
 
 	// --- 1. World velocity -> body frame --
-	// Matches Godot's quaternion convention (T2c).
+	// Yaw-only rotation. T2a carries no roll state, so this collapses to
+	// the same result as T2c's quaternion path when roll = 0. Pitch
+	// doesn't rotate body-X/Z in this model's convention.
 	const float cy = std::cos(m_yaw);
 	const float sy = std::sin(m_yaw);
 	const float vx_body = cy * m_velocity.x - sy * m_velocity.z;
@@ -182,6 +222,8 @@ void VehicleBodyT2a::step(double p_delta) {
 			if (result.size() > 0) {
 				Vector3 hp = result["position"];
 				Vector3 hn = ((Vector3)result["normal"]).normalized();
+				// 0.5736 = cos(55°) — accept ground and ramps, reject
+				// walls. Same threshold T2c uses.
 				if (hn.dot(Vector3(0, 1, 0)) >= 0.5736f) {
 					hit = true;
 					hit_pos = hp;
@@ -208,10 +250,11 @@ void VehicleBodyT2a::step(double p_delta) {
 			touching = comp > 0.0f;
 
 			Vector3 r = car_basis.xform(local_mount);
-			// Old code put pitch_rate on Y (yaw axis), so the damper only
-			// saw yaw and pitch was UNDAMPED. That's the "wheels moving
-			// up and down" oscillation — spring restoring but no damping.
-			// omega_world (computed at top of step) has the correct axes.
+			// Corner velocity at the mount. omega_world (built at the top
+			// of step) carries pitch on Z and yaw on Y — the right axes
+			// for a bicycle model. Wiring pitch into the Y slot leaves
+			// the damper blind to pitch, and the wheels bounce up and
+			// down without ever settling.
 			Vector3 corner_vel_world = m_velocity + omega_world.cross(r);
 			float corner_vel = corner_vel_world.dot(down_dir);
 
@@ -291,17 +334,16 @@ void VehicleBodyT2a::step(double p_delta) {
 	rear_input.dt = dt;
 
 	// --- 7. Tires --
-	// Rest regime: fade tire forces to zero below walking pace when
-	// coasting. Without this, residual wheel omega and yaw_rate
-	// produce nonzero slip at idle → phantom force → self-sustaining
-	// oscillation (the same bug we fixed in T2b). Below threshold,
-	// call idle_step so V4 tires still cool / V3 relaxation state
-	// advances instead of freezing.
+	// Rest regime: below walking pace, while coasting, fade tire forces
+	// to zero. Residual wheel omega and yaw_rate otherwise produce
+	// phantom slip at idle — the car buzzes against itself forever.
+	// idle_step lets stateful tires (V3 relaxation, V4 thermal) advance
+	// instead of freezing.
 	const float h_speed = std::sqrt(m_velocity.x * m_velocity.x + m_velocity.z * m_velocity.z);
 	const bool coasting = (m_throttle < 0.01f && (m_brake_input < 0.01f || h_speed < 0.1f));
 	const float rest_blend = coasting ? Math::clamp(h_speed / 1.4f, 0.0f, 1.0f) : 1.0f;
 
-	// --- TCS/ABS modulation (per axle, matches T2c/T2b logic) ---
+	// --- TCS/ABS modulation (per axle) ---
 	float mod_front_drive = front_drive;
 	float mod_rear_drive  = rear_drive;
 	float mod_front_brake = brake_front;
@@ -392,21 +434,20 @@ void VehicleBodyT2a::step(double p_delta) {
 	m_velocity.x += (fx_world / m_mass) * dt;
 	m_velocity.z += (fz_world / m_mass) * dt;
 
-	// --- 12. Yaw --
+    // --- 12. Yaw --
 	const float yaw_inertia = m_yaw_inertia;
 	const float linear_speed = m_velocity.length();
-	// Damping scaled like T2b: strong at low speed (kills residual
-	// spin at rest), tapering at speed (allows natural countersteer
-	// feel). Old genesis flat -30 was ~100x too weak — spin-outs settled with
-	// a ~100-second time constant, i.e. never.
+	// Damping scales with speed. Strong at low speed (kills residual
+	// spin, no drift in 3-point turns), tapers at speed (natural
+	// countersteer feel). 200 × (1..16) = 200–3200 N·m/(rad/s) —
+	// settles a spin in a couple of seconds at any speed.
 	const float damping_scale = 1.0f + 15.0f / (1.0f + linear_speed);
 	const float yaw_damping = -m_yaw_rate * 200.0f * damping_scale;
 	const float yaw_accel = (mz_body + yaw_damping) / yaw_inertia;
 	m_yaw_rate += yaw_accel * dt;
 	m_yaw += m_yaw_rate * dt;
-	// Clamp at 4 rad/s (~230°/s). Was 20 — allowed visible
-	// multi-spin-per-second wig-outs when damping failed. 4 still
-	// allows handbrake spins and sharp parking turns.
+	// 4 rad/s (~230°/s) — enough for handbrake spins and sharp
+	// parking turns. Anything faster reads as a wig-out, not a slide.
 	constexpr float MAX_YAW_RATE = 4.0f;
 	if (m_yaw_rate > MAX_YAW_RATE) m_yaw_rate = MAX_YAW_RATE;
 	if (m_yaw_rate < -MAX_YAW_RATE) m_yaw_rate = -MAX_YAW_RATE;
@@ -431,17 +472,11 @@ void VehicleBodyT2a::step(double p_delta) {
 	if (m_heave < -MAX_HEAVE) { m_heave = -MAX_HEAVE; if (m_heave_velocity < 0.0f) m_heave_velocity = 0.0f; }
 
 	// --- 14. Pitch ---
-	// Effective CG height for tire-force moment. Auto = actual current
-	// CG height (m_position.y). Override via m_cg_height (base class,
-	// 0=auto, or set for different vehicle archetypes).
-	// CG height above ground, NOT world Y. Using m_position.y is fine on
-	// a track at y=0 but catastrophic on an elevated track (y=20 → 27x
-	// the actual ~0.74 m CG height). Pitch moment from tire force was
-	// multiplied 27x, slamming pitch to the 0.44 clamp on any throttle.
-	// That's the wheelie that then launches the car via the chassis
-	// collider hitting the ground. Compute from wheel geometry: height
-	// above ground = (wheel_radius + travel - comp) - mount_local_y.
-	// Average over grounded wheels only.
+	// CG height above ground, not world-Y. Using m_position.y directly
+	// works on a track at y=0 and fails badly on an elevated one — y=20
+	// multiplies pitch moment 27×. Measure from wheel geometry instead:
+	// (wheel_radius + travel − comp) − mount.y, averaged over grounded
+	// wheels. m_cg_height overrides this per-archetype.
 	float cg_h_est = 0.0f;
 	int cg_h_n = 0;
 	for (int i = 0; i < 2; i++) {
@@ -514,7 +549,9 @@ void VehicleBodyT2a::step(double p_delta) {
 		Vector3 vel = m_velocity;
 		Vector3 ang_vel = omega_world;
 		
-		// Simple inertia tensor for bicycle model
+		// Bicycle-model inertia tensor. Roll axis uses 1.5·m as a
+		// stand-in — T2a has no roll state, so nothing reads it. Yaw
+		// and pitch use the real inertias.
 		Vector3 inv_inertia(1.0f / (m_mass * 1.5f), 1.0f / m_yaw_inertia, 1.0f / m_pitch_inertia);
 		
 		m_chassis_collider->resolve_contacts(
@@ -555,7 +592,7 @@ void VehicleBodyT2a::step(double p_delta) {
 
 	// --- 17. Safety Net (Fall through map rescue) --
 	if (m_position.y < -10.0f) {
-		m_position.y = m_wheel_radius + 2.0f; //Snap to safe height
+		m_position.y = m_wheel_radius + 2.0f;
 		m_velocity = Vector3(0.0f, 0.0f, 0.0f);
 		m_yaw = 0.0f;
 		m_yaw_rate = 0.0f;
@@ -566,6 +603,12 @@ void VehicleBodyT2a::step(double p_delta) {
 		for (int i = 0; i < 4; i++) {
 			m_omega[i] = 0.0f;
 		}
+	}
+
+	// Upper bound — see T1 for rationale.
+	if (m_position.y > 1000.0f) {
+		m_position.y = m_wheel_radius + 2.0f;
+		m_velocity.y = 0.0f;
 	}
 
 }

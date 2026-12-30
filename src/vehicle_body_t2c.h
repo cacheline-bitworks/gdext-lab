@@ -19,9 +19,9 @@ using namespace godot;
 // CornerConfigT2c - per-corner suspension parameters
 // 
 struct CornerConfigT2c {
-	float spring_rate = 55000.0f;
-	float damper_bump = 5000.0f;
-	float damper_rebound = 15000.0f;
+	float spring_rate = 15000.0f;
+	float damper_bump = 2000.0f;
+	float damper_rebound = 5000.0f;
 };
 
 // 
@@ -36,25 +36,22 @@ class VehicleBodyT2c : public VehicleBody {
 	// Chassis collision
 	Ref<ChassisCollider> m_chassis_collider;
 	std::vector<ChassisContact> m_frame_contacts;
-	// Bodywork-on-world friction. NOT tire grip — m_base_friction is the
-	// tire model's grip (1.1). Bodywork against walls/concrete is far
-	float m_chassis_friction = 0.2f;// slipperier; using tire grip there makes wall hits grab and flip.
+	// Bodywork-on-world friction. NOT tire grip — m_base_friction is
+	// that (1.1). Wall-vs-concrete is far slipperier; using tire grip
+	// here makes wall hits grab and flip the car.
+	float m_chassis_friction = 0.2f;
  
 
 	// Chassis-specific
-	// Chassis-specific
-	float m_eq_height = 0.3f;
-	Vector3 m_angular_velocity;
+	float m_eq_height = 0.3f; // Reserved — never read. Don't wire to it.
+	Vector3 m_angular_velocity; // Body-frame (rad/s)
 	Quaternion m_orientation;
 
-	// Inertia tensor (kg·m²), diagonal. Auto-derived from mass and
-	// geometry by update_derived_inertias() — called from set_mass()
-	// and set_wheel_base() in the base class. The empirical formulas
-	// track real vehicles:
-	//   I_roll  ≈ 0.10 * m * (track² + h²)
-	//   I_pitch ≈ 0.20 * m * (h² + (wheelbase/2)²)
-	//   I_yaw   ≈ 0.15 * m * wheelbase²
-	// Defaults match an ~800 kg car with the default 2.6 m wheelbase like an f1.
+	// Inertia tensor (kg·m²), diagonal, body frame X/Y/Z = roll/yaw/pitch.
+	// Auto-derived by update_derived_inertias() — the coefficients there
+	// are intentionally ~2.5× physical (real cars feel twitchy in a game
+	// at physical inertia). Defaults (400, 3000, 1800) are the 800 kg,
+	// 2.6 m reference config.
 	Vector3 m_inertia = Vector3(400.0f, 3000.0f, 1800.0f);
 
 	// Inverse inertia is derived, not stored. Prevents desync between
@@ -63,19 +60,10 @@ class VehicleBodyT2c : public VehicleBody {
 		return Vector3(1.0f / m_inertia.x, 1.0f / m_inertia.y, 1.0f / m_inertia.z);
 	}
 
-	// Recompute m_inertia from mass and geometry. BODY FRAME: X forward,
-	// Y up, Z right — so m_inertia = (roll=X, yaw=Y, pitch=Z). The tuned
-	// default (400, 3000, 1800) is the calibration target at the reference
-	// config (800 kg, 2.6 m wheelbase, 1.6 m track, mount y = -0.1):
-	//   roll  = 0.195 * m * (track² + h²)          → 400
-	//   yaw   = 0.555 * m * wheelbase²             → 3000
-	//   pitch = 1.32  * m * (h² + (wheelbase/2)²)  → 1800
-	// NOTE: an earlier version of this function had the yaw and pitch
-	// formulas swapped into the wrong slots and under-sized coefficients,
-	// which collapsed yaw inertia ~11x and made every vehicle unstable
-	// at any speed. The coefficients are intentionally calibrated to the
-	// hand-tuned constants, NOT to physical formulas — the game's tuned
-	// inertias are 2-3x physical for stability.
+	// Recompute m_inertia from mass and geometry. Body frame:
+	// X = roll, Y = yaw, Z = pitch. Coefficients are calibrated to the
+	// hand-tuned (400, 3000, 1800) at the 800 kg reference config, not
+	// to physical formulas — deliberately 2–3× physical for stability.
 	void update_derived_inertias() override {
 		const float h = -m_suspension_mounts[0].y; // CG height proxy
 		const float half_wb = m_wheel_base * 0.5f;
@@ -126,7 +114,7 @@ protected:
 
 	Vector3 m_wheel_world_positions[4];
 
-   	// -- CACHED RAY QUERY DATA (Bulletproof) --
+	// Cached ray queries — one per corner, reused every tick.
 	Ref<PhysicsRayQueryParameters3D> m_ray_queries[4];
 	// --- DEBUG DATA (12 rays: 4 wheels * 3 rays) ---
 	Vector3 m_dbg_ray_start[12] = {};
@@ -185,6 +173,16 @@ public:
 	void set_chassis_friction(float p_val);
 	float get_chassis_friction() const;
 
+	void set_suspension_front(float p_spring_rate, float p_damper_bump, float p_damper_rebound);
+	void set_suspension_rear(float p_spring_rate, float p_damper_bump, float p_damper_rebound);
+
+	float get_spring_rate_front()    const { return m_front_left.spring_rate; }
+	float get_spring_rate_rear()     const { return m_rear_left.spring_rate; }
+	float get_damper_bump_front()    const { return m_front_left.damper_bump; }
+	float get_damper_rebound_front() const { return m_front_left.damper_rebound; }
+	float get_damper_bump_rear()     const { return m_rear_left.damper_bump; }
+	float get_damper_rebound_rear()  const { return m_rear_left.damper_rebound; }
+
 	// Debug Accessors for CarVisual.cs (12 rays)
 	Vector3 get_dbg_ray_start(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_start[p_index] : Vector3(); }
 	Vector3 get_dbg_ray_end(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_end[p_index] : Vector3(); }
@@ -193,19 +191,22 @@ public:
 	bool get_dbg_ray_found(int p_index) const { return (p_index >= 0 && p_index < 12) ? m_dbg_ray_found[p_index] : false; }
 	
 	float get_physics_dt() const { return m_last_dt; }
-	float m_last_dt = 0.0f; // Add this variable
+	float m_last_dt = 0.0f;
 
 	float get_wheel_radius() const;
 	float get_suspension_travel() const;
 
 	void set_yaw(float p_yaw) override {
+		// Also zero angular velocity — a teleport shouldn't leave the
+		// car spinning about the old axis.
 		m_orientation = Quaternion(Vector3(0, 1, 0), p_yaw);
 		m_angular_velocity = Vector3(0.0f, 0.0f, 0.0f);
 	}
 
 
 
-// first step() after construction/reset, all values are 0.
+	// Corner readbacks. Reset() zeroes these; first step() after
+	// construction/reset reports the freshly-measured values.
 	float get_corner_load(int p_index) const;
 	float get_corner_compression(int p_index) const;
 	float get_steer_angle_for_corner(int p_index) const;

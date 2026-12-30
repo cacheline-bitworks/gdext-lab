@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="SuspensionPreset" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://SuspensionPreset.cs" id="1_fmkn3"]
+
+[resource]
+script = ExtResource("1_fmkn3")
+SpringRateFront = 13000.0
+SpringRateRear = 11000.0
+DamperBumpFront = 1800.0
+DamperReboundFront = 2900.0
+DamperBumpRear = 1600.0
+DamperReboundRear = 2200.0

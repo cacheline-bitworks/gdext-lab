@@ -88,8 +88,10 @@ public:
 	void set_corner_tire(int p_index, const Ref<TireModel> &p_tire) override;
 	Ref<TireModel> get_corner_tire(int p_index) const override;
 
-	float get_steer_angle_for_corner(int p_index) const {
-		return (p_index < 2) ? (m_steer_input * m_max_steer_angle) : 0.0f;
+    float get_steer_angle_for_corner(int p_index) const {
+		// Bicycle model: 0 = front axle (steered), 1 = rear (fixed).
+		// Old `p_index < 2` steered both axles → all 4 visual wheels turned.
+		return (p_index == 0) ? (m_steer_input * m_max_steer_angle) : 0.0f;
 	}
 
 	// Debug Accessors
@@ -103,10 +105,8 @@ public:
 
 	void step(double p_delta) override;
 
-	// Reset yaw/yaw_rate. Base class reset() clears velocity and
-	// wheel omegas but does not know about tier-specific orientation
-	// state. Without this override, respawning a spun car leaves it
-	// pointing at whatever angle it was at when it died and still
-	// spinning. T2a/T2b/T2c all override reset() for the same reason.
+	// Base reset() clears velocity and wheel omegas but doesn't know
+	// about tier-specific orientation state — override to also clear
+	// yaw and yaw_rate, or a spun car respawns still spinning.
 	void reset() override;
 };

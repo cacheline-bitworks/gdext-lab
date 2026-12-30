@@ -28,10 +28,9 @@ private:
     float m_launch_exit_rpm         = 5000.0f;
 
     // --- Engine RPM smoothing ---
-        // --- Engine RPM smoothing ---
-    // Rigid coupling of engine RPM to wheel speed is what makes TCS
-    // hunting turn into RPM wobble. First-order lag on the RPM signal
-    // feeding the engine breaks the loop and smooths launch entry.
+    // Rigid coupling of engine RPM to wheel speed turns TCS hunting into
+    // RPM wobble. First-order lag on the RPM signal feeding the engine
+    // breaks the loop and smooths launch entry.
     float m_engine_rpm_filtered   = 0.0f;
     float m_engine_rpm_filter_tau = 0.15f;
 
@@ -69,6 +68,12 @@ public:
     // via drivetrain.has_gearbox() to decide whether to run shift logic.
     bool has_gearbox() const override { return true; }
     bool has_engine()  const override { return true; }
+    	int get_forward_gear_count() const override {
+		int count = 0;
+		for (int i = 0; i < 6; i++)
+			if (m_forward_ratios[i] > 0.0f) count++;
+		return count;
+	} 
 
     // Tuning accessors
     void set_forward_ratio(int p_index, float p_ratio);
@@ -84,8 +89,16 @@ public:
     void  set_engine_inertia(float p_val);
     float get_engine_inertia() const { return m_engine_inertia; }
     float get_engine_rpm_free() const { return m_engine_rpm_free; }
+    // RPM smoothing (breaks TCS hunting, smooths launch entry).
+    // 0.05 = fast tracking (engine RPM feels rigid to wheel spin)
+    // 0.30 = slow (noticeable lag on throttle/TCS events)
+    void  set_engine_rpm_filter_tau(float p_val);
+    float get_engine_rpm_filter_tau() const { return m_engine_rpm_filter_tau; }
 
-    void set_diff_lock(float p_lock) { m_diff_lock = CLAMP(p_lock, 0.0f, 1.0f); }
+    void set_diff_lock(float p_lock) {
+    if (std::isnan(p_lock)) return;
+    m_diff_lock = CLAMP(p_lock, 0.0f, 1.0f);
+}
     float get_diff_lock() const { return m_diff_lock; }
 
     // Launch control

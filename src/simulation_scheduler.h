@@ -12,7 +12,7 @@ using namespace godot;
 class SimulationScheduler : public Node {
 	GDCLASS(SimulationScheduler, Node)
 
-	// --- Configuration ---
+	// - Configuration 
 	float m_max_frequency = 100.0f;
 	float m_min_frequency = 5.0f;
 	float m_max_distance = 200.0f;
@@ -26,31 +26,28 @@ class SimulationScheduler : public Node {
 	// alongside m_max_frequency when using higher tick budgets.
 	int m_max_steps_per_tick = 4;
 
-	// --- Per-tick statistics, readable from GDScript ---
+	// - Per-tick statistics, readable from GDScript 
 	int m_last_step_count = 0; // this tick: how much work did I just do?
 	int m_total_steps = 0;     // since startup: total work
 	int m_total_ticks = 0;     // since startup: how many ticks have I run?
 	float m_cached_avg_freq = 0.0f; // recomputed each tick, O(1) read
 
-	// --- Adaptive quality control ---
+	// - Adaptive quality control 
 	// Current global quality multiplier applied to every entity's frequency.
 	// 1.0 = full speed. Lower values degrade every entity proportionally.
 	float m_quality = 1.0f;
 
 	// Controller state
 	//
-	// NOTE on m_target_frame_time_ms: this is the budget for the
-	// SCHEDULER'S own wall-clock time, not the full frame budget. The
-	// scheduler runs inside _physics_process, which is one part of the
-	// frame — rendering, input, and other _process logic also consume
-	// the frame. If the true frame budget is 16.67 ms (60 FPS) and other
-	// systems use 10 ms, only ~6 ms remain for the scheduler. The default
-	// 16.67 = "scheduler sees the full budget" is too generous — degrade
-	// fires late (only when scheduler alone is near-frame-budget, at which
-	// point FPS is already tanking). Set to 40-50% of the true frame
-	// budget for correct headroom. This is a tuning value; the code is
-	// correct regardless of what you set it to.
-	float m_target_frame_time_ms = 16.67f;   // scheduler budget, see above
+	// Scheduler's own wall-clock budget, not the full frame budget. The
+	// scheduler runs inside _physics_process — rendering and other
+	// systems eat the rest of the frame. If frame budget is 16.67 ms
+	// (60 FPS) and other systems use 10 ms, only ~6 ms remains here.
+	// Default 16.67 ("scheduler owns the whole budget") is too generous:
+	// degrade fires late — only when the scheduler alone is near
+	// frame-budget, which is already tanking FPS. Set 40-50% of the
+	// true frame budget for real headroom.
+	float m_target_frame_time_ms = 16.67f;
 	float m_degrade_threshold = 1.15f;
 	float m_upgrade_threshold = 0.85f;
 	float m_degrade_interval_s = 0.5f;
@@ -152,8 +149,10 @@ public:
 	// p_delta is clamped to [0, kMaxFrameDelta] to prevent catch-up spirals.
 	void _physics_process(double p_delta) override;
 	
-	// Pass the wall-clock duration of _physics_process in milliseconds.
-	// p_real_dt is the real wall-clock time since the last tick (clamped),
-	// not the fixed physics p_delta — see _physics_process comment.
+	// p_elapsed_ms: wall-clock time spent inside this _physics_process call.
+	// p_real_dt:    wall-clock time since the previous tick (clamped) —
+	//               not the fixed physics p_delta, which can't detect
+	//               overload (p_delta stays 1/60 even when physics runs
+	//               slower than real time).
 	void _update_quality(float p_elapsed_ms, float p_real_dt);
 };

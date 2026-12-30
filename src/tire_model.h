@@ -6,6 +6,9 @@
 using namespace godot;
 
 // Shared simulation constant. Defined here so V1 and V2 can't drift.
+// 0.5 m/s: the floor on the slip-ratio denominator. Below this speed,
+// dividing by |vx| would be dominated by wheel-speed noise — the
+// floor keeps the denominator stable at standstill.
 namespace TireConstants {
 inline constexpr float SLIP_EPSILON = 0.5f;
 }
@@ -78,6 +81,9 @@ class TireModelV1 : public TireModel {
 
 protected:
 	// Pacejka coefficients. Protected so V2+ can reuse or override.
+	// With these values, longitudinal peaks near slip 0.20 and lateral
+	// near slip 0.15 — the falloff thresholds in compute_force_* are
+	// tuned to start right after those peaks.
 	float m_long_stiffness = 10.0f;
 	float m_long_shape = 1.65f;
 	float m_long_curvature = 0.5f;

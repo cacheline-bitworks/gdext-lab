@@ -7,12 +7,8 @@
 #include <godot_cpp/core/math.hpp>
 
 namespace {
-constexpr float MIN_SAFE_FREQ = 0.01f;   // Hz, avoids 1/f = inf downstream
-constexpr double MAX_FRAME_DELTA = 0.25; // s, clamps huge hitches
-// MAX_STEPS_PER_TICK is now a member (m_max_steps_per_tick) so it can be
-// tuned alongside m_max_frequency. The original hardcoded 4 worked at
-// 100 Hz + 60 Hz physics but silently capped entities at 240 Hz — a
-// footgun for anyone raising m_max_frequency above ~240.
+constexpr float MIN_SAFE_FREQ = 0.01f;   // Hz — avoids 1/f = inf downstream
+constexpr double MAX_FRAME_DELTA = 0.25; // s — clamps huge hitches
 }
 
 void SimulationScheduler::_bind_methods() {
@@ -63,6 +59,7 @@ void SimulationScheduler::_bind_methods() {
 }
 
 void SimulationScheduler::set_max_frequency(float p_freq) {
+	if (std::isnan(p_freq)) return;
 	if (p_freq < MIN_SAFE_FREQ) {
 		p_freq = MIN_SAFE_FREQ;
 	}
@@ -79,6 +76,7 @@ float SimulationScheduler::get_max_frequency() const {
 }
 
 void SimulationScheduler::set_min_frequency(float p_freq) {
+	if (std::isnan(p_freq)) return;
 	if (p_freq < MIN_SAFE_FREQ) {
 		p_freq = MIN_SAFE_FREQ;
 	}
@@ -105,6 +103,10 @@ int SimulationScheduler::get_max_steps_per_tick() const {
 }
 
 void SimulationScheduler::set_max_distance(float p_dist) {
+    // 0 = distance ignored. max_dist_sq becomes 0, dist_sq < 0 is false
+    // for any real distance, so every entity gets distance_factor 0 —
+    // priority reduces to importance * 0.3. Degenerate but valid ("no
+    // distance modulation").
     m_max_distance = p_dist > 0.0f ? p_dist : 0.0f;
 }
 
@@ -222,12 +224,9 @@ void SimulationScheduler::_physics_process(double p_delta) {
 
     const float max_dist_sq = m_max_distance * m_max_distance;
 
-    // Accumulate the average-frequency sum inside the main loop below.
-    // The original code had a second loop after the main loop that
-    // recomputed this, and the divisor was m_entities.size() (counting
-    // invalid entries) while the sum only added valid entries — the
-    // average was biased low. This inline accumulator divides by the
-    // actual valid count.
+    // Average-frequency accumulator. Runs inline in the main loop —
+    // divides by valid_count (not m_entities.size()) so invalid
+    // entries don't bias the average low.
     float freq_sum = 0.0f;
     int valid_count = 0;
 
@@ -322,14 +321,17 @@ void SimulationScheduler::_physics_process(double p_delta) {
     // see freq_sum / valid_count above. Divider is valid_count (not
     // m_entities.size()) so invalid entries don't bias the average low.
     m_cached_avg_freq = (valid_count > 0) ? (freq_sum / (float)valid_count) : 0.0f;
-    	// Measure elapsed wall-clock time and feed it to the controller.
-	// Pass real_dt (real wall-clock since last tick), not p_delta (fixed
-	// nominal timestep) — see Fix 1 in batch 5 for rationale.
+	// Feed the controller the wall-clock cost of this tick and the real
+	// elapsed time since the previous tick. real_dt (not p_delta) is what
+	// detects overload — p_delta stays 1/60 even when physics runs slow.
 	const int64_t end_usec = Time::get_singleton()->get_ticks_usec();
 	const float elapsed_ms = (float)(end_usec - start_usec) / 1000.0f;
 	_update_quality(elapsed_ms, real_dt);
 }
 void SimulationScheduler::set_target_frame_time_ms(float p_ms) {
+	// Floor at 1 ms — a non-positive target makes both thresholds
+	// non-positive, so every tick is "over budget" and the controller
+	// degrades to m_min_quality and stays there.
 	m_target_frame_time_ms = p_ms > 1.0f ? p_ms : 1.0f;
 }
 
@@ -352,15 +354,16 @@ void SimulationScheduler::set_quality(float p_val) {
 //	
 // Adaptive quality controller
 //	
-// Watches smoothed frame time and adjusts m_quality with hysteresis:
-//
-//   - STABLE   -> DEGRADING:  frame time > target * degrade_threshold
-//                             sustained for degrade_interval_s
-//   - STABLE   -> RECOVERING: frame time < target * upgrade_threshold
-//                             sustained for upgrade_interval_s
-//   - DEGRADING -> STABLE:    frame time back in the acceptable band
-//   - RECOVERING -> STABLE:   frame time back in the acceptable band,
-//                             quality stepped up by upgrade_step
+// Watches smoothed frame time and adjusts m_quality with hysteresis.
+// Two signed counters track sustained bias; whichever reaches its
+// interval fires a step:
+//   - over-budget  → m_seconds_over_budget  += dt; fires at
+//                    degrade_interval_s, drops quality by degrade_step
+//   - under-budget → m_seconds_under_budget += dt; fires at
+//                    upgrade_interval_s, raises quality by upgrade_step
+//   - in-band      → both decay
+// The signed form means biased oscillation (60/40 over/under) still
+// accumulates; only balanced 50/50 stays near zero.
 //
 // Quality changes emit the "quality_changed" signal.
 //	
@@ -374,18 +377,14 @@ void SimulationScheduler::_update_quality(float p_elapsed_ms, float p_real_dt) {
 	const float over_threshold = m_target_frame_time_ms * m_degrade_threshold;
 	const float under_threshold = m_target_frame_time_ms * m_upgrade_threshold;
 
-	// Signed budget-bias counters. Over-budget ticks add dt to the over
-	// counter AND subtract dt from the under counter; under-budget ticks
-	// do the reverse; in-band ticks decay both toward zero.
-	//
-	// The original implementation reset the OPPOSITE counter on every
-	// tick, so oscillating load never accumulated in either direction:
-	// 60/40 over/under would silently never fire even though sustained
-	// load was far from balanced. The signed form fixes that:
-	//   - 100% over:  over += dt per tick, fires at degrade_interval_s.
-	//   - 50/50 balanced: over oscillates around 0, never fires.
-	//   - 60/40 biased: over drifts up at 0.2*dt per tick, fires eventually.
-	//   - In-band:    both decay, controller sees "sustained healthy".
+	// Signed budget-bias counters. Over-budget adds dt to over and
+	// subtracts from under; under-budget does the reverse; in-band
+	// decays both. Because the counters are signed, biased oscillation
+	// accumulates:
+	//   - 100% over:       over += dt/tick, fires at degrade_interval_s.
+	//   - 50/50 balanced:  over oscillates around 0, never fires.
+	//   - 60/40 biased:    over drifts up at 0.2·dt/tick, fires eventually.
+	//   - In-band:         both decay, controller reads "sustained healthy".
 	if (m_avg_frame_time_ms > over_threshold) {
 		m_seconds_over_budget += dt;
 		m_seconds_under_budget -= dt;
