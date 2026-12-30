@@ -194,7 +194,7 @@ just what went right.
 - **Not a template** — templates tell you "put your code here." This tells you
   why each piece exists.
 - **Not production-ready yet** — its mostly build to be learning friendly, not shipping.
-- **Not complete yet** — they're things like FM/AM Synthesis(for turbo and EV's), custom editor and possibly TRFC planned for last production ready version but not yet build.
+- **Not complete yet** — they're things like TRFC planned for last production ready version but not yet build.
 
 ---
 
@@ -208,6 +208,8 @@ milestones:
 | `genesis` | Project start | The first working tire model (V1) and simple bicycle tier (T1). |
 | `full-tier` | Complete reference | 6-DOF chassis (T2c/T3), V3 tires, adaptive scheduler. |
 | `production-v1` | Stable release | Advanced Suspension V2, modular drivetrains, and stable substepping. |
+| `production-v2` | Stable release | Engine, frontend visuals-physics mismatch,drive assist(TCS,ABS,LC),  light testing |
+| `production-v3` | Stable release | Fleet simulation, AI + batch AI stress testing, learning-first comments. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the current state.
 
