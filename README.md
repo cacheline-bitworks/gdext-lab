@@ -1,3 +1,6 @@
+<img width="1366" height="768" alt="Screenshot_2026-12-24_21-32-51" src="https://github.com/user-attachments/assets/d093db54-8c24-47a6-9bb5-612e703a2548" />
+<img width="1366" height="768" alt="Screenshot_2026-12-30_12-51-31" src="https://github.com/user-attachments/assets/c2995596-8819-4b68-9da8-cfdf79e5c091" />
+<img width="1366" height="768" alt="Screenshot_2026-12-30_13-00-45" src="https://github.com/user-attachments/assets/f1b1b511-3b0a-484a-973e-01f65e0c58c9" />
 # gdext-lab
 
 A layered reference for vehicle simulation in Godot GDExtension — tire models,
